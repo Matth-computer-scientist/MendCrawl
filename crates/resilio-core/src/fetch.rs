@@ -5,6 +5,9 @@ use std::time::Duration;
 use tracing::{debug, warn};
 
 /// Thin wrapper around a `reqwest::Client` configured from a [`CrawlConfig`].
+/// Cheap to clone: `reqwest::Client` is itself a handle around a shared
+/// connection pool.
+#[derive(Clone)]
 pub struct Fetcher {
     client: Client,
     cfg: CrawlConfig,

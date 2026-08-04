@@ -46,3 +46,36 @@ Respond with ONLY a JSON array, no other text, in this exact shape:
 "#
     )
 }
+
+/// Builds the config-bootstrap prompt: given a real page and a field the
+/// user wants to extract (but no prior selector to repair), asks the LLM to
+/// propose CSS selectors from scratch. Used by `resilio init` to scaffold a
+/// site config without the user having to inspect HTML by hand.
+pub fn build_bootstrap_prompt(
+    html: &str,
+    field_name: &str,
+    expected_type: FieldType,
+    max_candidates: u32,
+) -> String {
+    let html_excerpt = clean_and_truncate_html(html, 8000);
+    format!(
+        r#"You are helping write a CSS-selector-based web scraper configuration.
+
+Field name to extract: {field_name}
+Expected value type: {expected_type:?}
+
+Below is the HTML of a real page this scraper will run against (possibly truncated):
+
+```html
+{html_excerpt}
+```
+
+Propose up to {max_candidates} candidate CSS selectors that would correctly extract the "{field_name}" field from this HTML, producing a value of type {expected_type:?}. Prefer specific, stable selectors (e.g. a distinctive class name) over generic tag selectors.
+
+Respond with ONLY a JSON array, no other text, in this exact shape:
+[
+  {{"selector": "css selector string", "confidence": 0.0-1.0, "reasoning": "short explanation"}}
+]
+"#
+    )
+}

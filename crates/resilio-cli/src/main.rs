@@ -40,6 +40,26 @@ enum Command {
         #[arg(long, default_value_t = 10_000)]
         iterations: u32,
     },
+    /// Run the crawl repeatedly on an interval until interrupted (Ctrl-C).
+    Watch {
+        #[arg(long)]
+        config: String,
+        #[arg(long, default_value_t = 300)]
+        interval_seconds: u64,
+    },
+    /// Bootstrap a site config by asking the LLM to propose selectors for
+    /// each named field, validated against a real fetch of --url.
+    Init {
+        #[arg(long)]
+        url: String,
+        /// Repeatable: --field title:string --field price:float ...
+        #[arg(long = "field")]
+        fields: Vec<String>,
+        #[arg(long, default_value = "new-site")]
+        name: String,
+        #[arg(long, default_value = "site.yaml")]
+        out: String,
+    },
 }
 
 #[tokio::main]
@@ -54,5 +74,7 @@ async fn main() -> anyhow::Result<()> {
         Command::History { config, field } => commands::history::history(&config, field.as_deref()).await,
         Command::Rollback { config, field } => commands::rollback::rollback(&config, &field).await,
         Command::Bench { config, html, iterations } => commands::bench::bench(&config, &html, iterations).await,
+        Command::Watch { config, interval_seconds } => commands::watch::watch(&config, interval_seconds).await,
+        Command::Init { url, fields, name, out } => commands::init::init(&url, &fields, &name, &out).await,
     }
 }

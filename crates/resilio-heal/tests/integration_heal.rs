@@ -20,6 +20,7 @@ fn price_schema() -> SiteSchema {
             field_type: FieldType::Float,
             required: true,
             clean_regex: Some("[^0-9.]".to_string()),
+            anomaly: None,
         },
     );
     SiteSchema { fields }

@@ -65,6 +65,34 @@ par du code Rust déterministe.
   réel. En release : **~2900 pages/sec** (≈345µs/page) sur la fixture
   de test à 3 champs, contre ~290 pages/sec en debug — un rappel que
   toute comparaison de performance doit se faire en `--release`.
+- **Découverte de liens et pagination** — au lieu d'une liste d'URLs
+  figée, `discovery.item_link_selector`/`next_page_selector` laissent
+  MendCrawl suivre les liens produits et la pagination d'une page de
+  liste tout seul, jusqu'à `discovery.max_pages`. Voir
+  [`discovery.rs`](crates/resilio-core/src/discovery.rs).
+- **Crawl continu (`resilio watch`)** — tourne le pipeline complet en
+  boucle sur un intervalle configurable jusqu'à Ctrl-C, transformant
+  l'outil en petit service de monitoring plutôt qu'un one-shot. Voir
+  [`watch.rs`](crates/resilio-cli/src/commands/watch.rs).
+- **Crawl concurrent** — `crawl.concurrency` borne un pool de workers
+  (sémaphore + `JoinSet` tokio) qui traite plusieurs pages en parallèle
+  au lieu d'une boucle séquentielle, tout en gardant une sortie triée
+  et déterministe par URL.
+- **Sorties vers de vraies destinations** — `output.format: sqlite`
+  accumule les résultats dans une vraie table `results` (historique,
+  pas un fichier écrasé à chaque run) ; `output.format: webhook` POST
+  les lignes en JSON vers un endpoint externe.
+- **Alerte sur la donnée, pas seulement sur le sélecteur** — un champ
+  peut porter une règle `anomaly` (`max_pct_change` pour les nombres,
+  `alert_on_values` pour les chaînes comme "Out of stock"). Le
+  sélecteur peut rester valide tout en produisant une valeur
+  suspecte — c'est ce que `anomaly.rs` détecte. Voir
+  [`anomaly.rs`](crates/resilio-core/src/anomaly.rs).
+- **Assistant de configuration (`resilio init`)** — au lieu d'écrire
+  les sélecteurs à la main, `resilio init --url ... --field
+  price:float --field title:string` demande au LLM de proposer des
+  sélecteurs à partir d'une vraie page, les valide par exécution, et
+  écrit un `site.yaml` prêt à l'emploi.
 
 ## Structure du workspace
 
@@ -148,6 +176,20 @@ Mesurer le débit d'extraction (toujours en `--release` pour un chiffre honnête
 cargo run --release -p resilio-cli -- bench --config examples/site.yaml --html tests/fixtures/page_ok.html --iterations 200000
 ```
 
+Tourner en continu (crawl répété jusqu'à Ctrl-C) :
+
+```bash
+cargo run -p resilio-cli -- watch --config examples/site.yaml --interval-seconds 300
+```
+
+Bootstrapper une config à partir d'une vraie page (nécessite `ANTHROPIC_API_KEY`) :
+
+```bash
+cargo run -p resilio-cli -- init --url https://example.com/product/1 \
+  --field title:string --field price:float --field availability:string \
+  --name my-site --out my-site.yaml
+```
+
 À la fin du run, un résumé s'affiche :
 
 ```
@@ -155,6 +197,7 @@ cargo run --release -p resilio-cli -- bench --config examples/site.yaml --html t
 pages crawled:        1
 selectors repaired:   1 (heuristic: 1, llm: 0)
 drift warnings:       0
+data anomalies:       0
 definitive failures:  0
 ```
 
@@ -212,8 +255,10 @@ cargo test --workspace
 
 ## Ce qui n'est pas encore fait
 
-- Pas de scheduler multi-site / crawl périodique (le `crawl.frequency`
-  mentionné dans le schéma cible n'est pas encore implémenté).
-- Le CLI n'a qu'une commande `run` (pas encore d'inspection de
-  l'historique de casse ou des sélecteurs réparés).
+- Pas de vrai scheduler distribué multi-site (le mode `watch` est un
+  simple boucle-avec-intervalle par processus, pas un ordonnanceur).
+- Pas de sortie Postgres/base relationnelle — seulement SQLite,
+  JSON/CSV, et webhook.
 - XPath n'est pas supporté, uniquement CSS (`scraper`).
+- `crawl.concurrency` limite le nombre global de requêtes en vol, pas
+  encore par domaine.

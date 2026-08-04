@@ -7,7 +7,9 @@ const ANTHROPIC_VERSION: &str = "2023-06-01";
 const DEFAULT_MODEL: &str = "claude-sonnet-5";
 
 /// Thin client for the Claude Messages API, used only to propose selector
-/// repairs — never for the extraction itself.
+/// repairs — never for the extraction itself. Cheap to clone: `reqwest::Client`
+/// is itself a handle around a shared connection pool.
+#[derive(Clone)]
 pub struct LlmClient {
     http: reqwest::Client,
     api_key: String,

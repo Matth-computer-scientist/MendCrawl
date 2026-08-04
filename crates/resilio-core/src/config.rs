@@ -14,6 +14,10 @@ pub struct CrawlConfig {
     pub respect_robots_txt: bool,
     #[serde(default = "default_user_agent")]
     pub user_agent: String,
+    /// Max number of pages fetched concurrently. `1` (the default) keeps the
+    /// original strictly-sequential behavior.
+    #[serde(default = "default_concurrency")]
+    pub concurrency: usize,
 }
 
 fn default_rate_limit_ms() -> u64 {
@@ -31,10 +35,32 @@ fn default_true() -> bool {
 fn default_user_agent() -> String {
     "MendCrawlBot/0.1".to_string()
 }
+fn default_concurrency() -> usize {
+    1
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Target {
     pub url: String,
+}
+
+/// Optional link-discovery rules: lets a config describe a listing page
+/// instead of (or in addition to) an exhaustive `targets` list — MendCrawl
+/// follows item links and paginates on its own.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DiscoveryConfig {
+    /// CSS selector matching `<a>` elements that link to individual item
+    /// pages to crawl (e.g. product pages linked from a category listing).
+    pub item_link_selector: Option<String>,
+    /// CSS selector matching the "next page" link on a listing page.
+    pub next_page_selector: Option<String>,
+    /// Safety cap on how many listing pages to paginate through per run.
+    #[serde(default = "default_max_pages")]
+    pub max_pages: u32,
+}
+
+fn default_max_pages() -> u32 {
+    10
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -42,12 +68,23 @@ pub struct Target {
 pub enum OutputFormat {
     Json,
     Csv,
+    /// Appends each run's rows to a `results` table in a SQLite database
+    /// (see `output.path`), so results accumulate as a real, queryable
+    /// history instead of being overwritten file-to-file.
+    Sqlite,
+    /// POSTs each run's rows as a JSON array to `output.webhook_url`.
+    Webhook,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OutputConfig {
     pub format: OutputFormat,
+    /// File path for `json`/`csv`/`sqlite` formats. Ignored for `webhook`.
+    #[serde(default)]
     pub path: String,
+    /// Destination URL for the `webhook` format.
+    #[serde(default)]
+    pub webhook_url: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -76,20 +113,30 @@ pub struct SiteConfig {
     pub base_url: String,
     #[serde(default = "default_crawl_config")]
     pub crawl: CrawlConfig,
+    #[serde(default)]
     pub targets: Vec<Target>,
+    #[serde(default)]
+    pub discovery: Option<DiscoveryConfig>,
     pub schema: SiteSchema,
     pub output: OutputConfig,
     pub healing: HealingConfig,
 }
 
-fn default_crawl_config() -> CrawlConfig {
-    CrawlConfig {
-        rate_limit_ms: default_rate_limit_ms(),
-        max_retries: default_max_retries(),
-        backoff_base_ms: default_backoff_base_ms(),
-        respect_robots_txt: true,
-        user_agent: default_user_agent(),
+impl Default for CrawlConfig {
+    fn default() -> Self {
+        CrawlConfig {
+            rate_limit_ms: default_rate_limit_ms(),
+            max_retries: default_max_retries(),
+            backoff_base_ms: default_backoff_base_ms(),
+            respect_robots_txt: true,
+            user_agent: default_user_agent(),
+            concurrency: default_concurrency(),
+        }
     }
+}
+
+fn default_crawl_config() -> CrawlConfig {
+    CrawlConfig::default()
 }
 
 impl SiteConfig {
@@ -127,7 +174,36 @@ healing:
         let cfg: SiteConfig = serde_yaml::from_str(yaml).unwrap();
         assert_eq!(cfg.name, "test-site");
         assert_eq!(cfg.crawl.rate_limit_ms, 500);
+        assert_eq!(cfg.crawl.concurrency, 1);
         assert!(cfg.schema.fields.contains_key("title"));
         assert!(cfg.healing.enabled);
+        assert!(cfg.discovery.is_none());
+    }
+
+    #[test]
+    fn parses_discovery_config() {
+        let yaml = r#"
+name: test-site
+base_url: "https://example.com"
+discovery:
+  item_link_selector: "a.product-link"
+  next_page_selector: "a.next"
+  max_pages: 5
+schema:
+  fields:
+    title:
+      selector: "h1"
+      type: string
+      required: true
+output:
+  format: json
+  path: "./out.json"
+healing:
+  persist_to: "./healed.sqlite"
+"#;
+        let cfg: SiteConfig = serde_yaml::from_str(yaml).unwrap();
+        let discovery = cfg.discovery.expect("discovery should parse");
+        assert_eq!(discovery.max_pages, 5);
+        assert_eq!(discovery.item_link_selector.as_deref(), Some("a.product-link"));
     }
 }

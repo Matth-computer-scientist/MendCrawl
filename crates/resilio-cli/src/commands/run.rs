@@ -1,8 +1,14 @@
 use anyhow::Result;
-use resilio_core::{compute_fingerprint, detect_drift, extract_page, looks_like_js_shell, suggest_selectors, try_selector};
+use resilio_core::{
+    check_anomaly, compute_fingerprint, detect_drift, discover_item_links, discover_next_page,
+    extract_page, looks_like_js_shell, suggest_selectors, try_selector,
+};
 use resilio_core::{ExtractedValue, Fetcher, SiteConfig, Store};
 use resilio_heal::{build_repair_prompt, parse_candidates, validate_candidates, LlmClient};
 use serde_json::json;
+use std::collections::HashSet;
+use std::sync::Arc;
+use tokio::task::JoinSet;
 use tracing::{info, warn};
 
 /// Minimum local-heuristic similarity worth attempting to validate. Below
@@ -18,11 +24,29 @@ struct RunSummary {
     llm_repairs: usize,
     definitive_failures: usize,
     drift_warnings: usize,
+    anomalies: usize,
+}
+
+impl RunSummary {
+    fn merge(&mut self, other: RunSummary) {
+        self.pages_crawled += other.pages_crawled;
+        self.heuristic_repairs += other.heuristic_repairs;
+        self.llm_repairs += other.llm_repairs;
+        self.definitive_failures += other.definitive_failures;
+        self.drift_warnings += other.drift_warnings;
+        self.anomalies += other.anomalies;
+    }
+}
+
+/// Result of processing one target URL end to end: its exported row (`None`
+/// if skipped, e.g. by robots.txt) plus the summary deltas it contributed.
+struct TargetOutcome {
+    row: Option<serde_json::Value>,
+    summary: RunSummary,
 }
 
 pub async fn run(config_path: &str) -> Result<()> {
     let config = SiteConfig::load_from_file(config_path)?;
-    info!(site = %config.name, targets = config.targets.len(), "starting run");
 
     let fetcher = Fetcher::new(config.crawl.clone())?;
     let store = Store::open(&config.healing.persist_to).await?;
@@ -35,61 +59,133 @@ pub async fn run(config_path: &str) -> Result<()> {
         warn!("healing.enabled is true but ANTHROPIC_API_KEY is not set — LLM repairs will be skipped (local heuristics still run)");
     }
 
+    let target_urls = resolve_target_urls(&config, &fetcher).await?;
+    let concurrency = config.crawl.concurrency.max(1);
+    info!(site = %config.name, targets = target_urls.len(), concurrency, "starting run");
+
+    // Bounded worker pool: each target runs as its own task, but at most
+    // `concurrency` fetches are in flight at once. Store/Fetcher/LlmClient
+    // are cheap to clone (each wraps a shared connection pool), so every
+    // task gets its own handle rather than fighting over a borrow.
+    let semaphore = Arc::new(tokio::sync::Semaphore::new(concurrency));
+    let mut join_set: JoinSet<Result<TargetOutcome>> = JoinSet::new();
+
+    for url in target_urls {
+        let semaphore = semaphore.clone();
+        let config = config.clone();
+        let fetcher = fetcher.clone();
+        let store = store.clone();
+        let llm_client = llm_client.clone();
+
+        join_set.spawn(async move {
+            let _permit = semaphore.acquire_owned().await.expect("semaphore is never closed");
+            process_target(&config, &fetcher, &store, &llm_client, url).await
+        });
+    }
+
     let mut summary = RunSummary::default();
     let mut all_rows: Vec<serde_json::Value> = Vec::new();
 
-    for target in &config.targets {
-        if !fetcher.is_allowed(&config.base_url, &target.url).await {
-            warn!(url = %target.url, "disallowed by robots.txt, skipping");
+    while let Some(joined) = join_set.join_next().await {
+        let outcome = joined??;
+        summary.merge(outcome.summary);
+        if let Some(row) = outcome.row {
+            all_rows.push(row);
+        }
+    }
+
+    // Concurrent tasks can finish in any order; sort by URL so output is
+    // stable regardless of `crawl.concurrency`.
+    all_rows.sort_by(|a, b| {
+        let ua = a.get("url").and_then(|v| v.as_str()).unwrap_or("");
+        let ub = b.get("url").and_then(|v| v.as_str()).unwrap_or("");
+        ua.cmp(ub)
+    });
+
+    export_results(&all_rows, &config.name, &config.output).await?;
+    print_summary(&summary);
+
+    Ok(())
+}
+
+/// Fetches, extracts, heals, checks drift/anomalies, and builds the output
+/// row for exactly one target URL. Pulled out of `run` so it can be spawned
+/// as an independent task in the bounded worker pool.
+async fn process_target(
+    config: &SiteConfig,
+    fetcher: &Fetcher,
+    store: &Store,
+    llm_client: &Option<LlmClient>,
+    url: String,
+) -> Result<TargetOutcome> {
+    let mut summary = RunSummary::default();
+
+    if !fetcher.is_allowed(&config.base_url, &url).await {
+        warn!(%url, "disallowed by robots.txt, skipping");
+        return Ok(TargetOutcome { row: None, summary });
+    }
+
+    let mut html = fetcher.fetch(&url).await?;
+    fetcher.throttle().await;
+
+    check_drift(store, &config.name, &url, &html, &mut summary).await?;
+
+    let mut result = extract_page(&html, &config.schema);
+
+    let any_required_missing = config
+        .schema
+        .fields
+        .iter()
+        .any(|(name, f)| f.required && matches!(result.fields.get(name), Some(Err(_))));
+
+    if any_required_missing && looks_like_js_shell(&html) {
+        warn!(%url, "page looks like an unrendered JS shell, trying headless fallback");
+        match render_js_fallback(&url).await {
+            Some(rendered) => {
+                html = rendered;
+                result = extract_page(&html, &config.schema);
+            }
+            None => {
+                warn!(%url, "headless fallback unavailable or failed; continuing with static HTML");
+            }
+        }
+    }
+
+    summary.pages_crawled += 1;
+
+    for (field_name, field_schema) in &config.schema.fields {
+        let is_broken = matches!(result.fields.get(field_name), Some(Err(_)));
+        if !is_broken || !config.healing.enabled {
             continue;
         }
 
-        let mut html = fetcher.fetch(&target.url).await?;
-        fetcher.throttle().await;
+        let old_selector = &field_schema.selector;
 
-        check_drift(&store, &config.name, &target.url, &html, &mut summary).await?;
+        let already_healed = store
+            .get_healed_selector(&config.name, field_name, old_selector)
+            .await?;
 
-        let mut result = extract_page(&html, &config.schema);
-
-        let any_required_missing = config
-            .schema
-            .fields
-            .iter()
-            .any(|(name, f)| f.required && matches!(result.fields.get(name), Some(Err(_))));
-
-        if any_required_missing && looks_like_js_shell(&html) {
-            warn!(url = %target.url, "page looks like an unrendered JS shell, trying headless fallback");
-            match render_js_fallback(&target.url).await {
-                Some(rendered) => {
-                    html = rendered;
-                    result = extract_page(&html, &config.schema);
-                }
-                None => {
-                    warn!(url = %target.url, "headless fallback unavailable or failed; continuing with static HTML");
-                }
-            }
-        }
-
-        summary.pages_crawled += 1;
-
-        for (field_name, field_schema) in &config.schema.fields {
-            let is_broken = matches!(result.fields.get(field_name), Some(Err(_)));
-            if !is_broken || !config.healing.enabled {
-                continue;
-            }
-
-            let old_selector = &field_schema.selector;
-
-            let already_healed = store
-                .get_healed_selector(&config.name, field_name, old_selector)
-                .await?;
-
-            let healed_selector = if let Some(cached) = already_healed {
-                info!(field = field_name, selector = %cached.new_selector, source = %cached.source, "reusing previously healed selector");
-                Some(cached.new_selector)
-            } else if let Some(new_selector) = try_heuristic_repair(
-                &store,
-                &config.name,
+        let healed_selector = if let Some(cached) = already_healed {
+            info!(field = field_name, selector = %cached.new_selector, source = %cached.source, "reusing previously healed selector");
+            Some(cached.new_selector)
+        } else if let Some(new_selector) = try_heuristic_repair(
+            store,
+            &config.name,
+            field_name,
+            old_selector,
+            field_schema.field_type,
+            field_schema.clean_regex.as_deref(),
+            &html,
+            &mut summary,
+        )
+        .await?
+        {
+            Some(new_selector)
+        } else if let Some(client) = llm_client {
+            try_llm_repair(
+                client,
+                store,
+                config,
                 field_name,
                 old_selector,
                 field_schema.field_type,
@@ -97,55 +193,83 @@ pub async fn run(config_path: &str) -> Result<()> {
                 &html,
                 &mut summary,
             )
-            .await?
-            {
-                Some(new_selector)
-            } else if let Some(client) = &llm_client {
-                try_llm_repair(
-                    client,
-                    &store,
-                    &config,
-                    field_name,
-                    old_selector,
-                    field_schema.field_type,
-                    field_schema.clean_regex.as_deref(),
-                    &html,
-                    &mut summary,
-                )
-                .await
-            } else {
-                None
-            };
+            .await
+        } else {
+            None
+        };
 
-            match healed_selector {
-                Some(new_selector) => {
-                    let mut patched_schema = config.schema.clone();
-                    if let Some(f) = patched_schema.fields.get_mut(field_name) {
-                        f.selector = new_selector;
-                    }
-                    let retried = extract_page(&html, &patched_schema);
-                    if let Some(value) = retried.fields.get(field_name) {
-                        result.fields.insert(field_name.clone(), value.clone());
-                    }
+        match healed_selector {
+            Some(new_selector) => {
+                let mut patched_schema = config.schema.clone();
+                if let Some(f) = patched_schema.fields.get_mut(field_name) {
+                    f.selector = new_selector;
                 }
-                None => {
-                    summary.definitive_failures += 1;
+                let retried = extract_page(&html, &patched_schema);
+                if let Some(value) = retried.fields.get(field_name) {
+                    result.fields.insert(field_name.clone(), value.clone());
                 }
             }
+            None => {
+                summary.definitive_failures += 1;
+            }
         }
-
-        let mut row = serde_json::Map::new();
-        row.insert("url".to_string(), json!(target.url));
-        for (field, outcome) in &result.fields {
-            row.insert(field.clone(), value_to_json(outcome));
-        }
-        all_rows.push(serde_json::Value::Object(row));
     }
 
-    export_results(&all_rows, &config.output.path, config.output.format)?;
-    print_summary(&summary);
+    check_anomalies(store, config, &url, &result, &mut summary).await?;
 
-    Ok(())
+    let mut row = serde_json::Map::new();
+    row.insert("url".to_string(), json!(url));
+    for (field, outcome) in &result.fields {
+        row.insert(field.clone(), value_to_json(outcome));
+    }
+
+    Ok(TargetOutcome {
+        row: Some(serde_json::Value::Object(row)),
+        summary,
+    })
+}
+
+/// Resolves the final list of page URLs to crawl. If `discovery` is
+/// configured, `config.targets` are treated as listing/seed pages: MendCrawl
+/// fetches each one, follows `next_page_selector` up to `max_pages`, and
+/// collects every link matched by `item_link_selector`. Without `discovery`,
+/// falls back to the explicit `targets` list as before.
+async fn resolve_target_urls(config: &SiteConfig, fetcher: &Fetcher) -> Result<Vec<String>> {
+    let Some(discovery) = &config.discovery else {
+        return Ok(config.targets.iter().map(|t| t.url.clone()).collect());
+    };
+
+    let mut discovered = Vec::new();
+    let mut seen = HashSet::new();
+
+    for seed in &config.targets {
+        let mut current_url = seed.url.clone();
+
+        for page_num in 1..=discovery.max_pages {
+            if !fetcher.is_allowed(&config.base_url, &current_url).await {
+                warn!(url = %current_url, "listing page disallowed by robots.txt, stopping pagination here");
+                break;
+            }
+
+            let html = fetcher.fetch(&current_url).await?;
+            fetcher.throttle().await;
+
+            let links = discover_item_links(&html, &current_url, discovery);
+            info!(url = %current_url, page = page_num, found = links.len(), "discovered item links");
+            for link in links {
+                if seen.insert(link.clone()) {
+                    discovered.push(link);
+                }
+            }
+
+            match discover_next_page(&html, &current_url, discovery) {
+                Some(next) if next != current_url => current_url = next,
+                _ => break,
+            }
+        }
+    }
+
+    Ok(discovered)
 }
 
 /// Renders `url` via headless Chrome when the `js-render` feature is
@@ -177,11 +301,51 @@ async fn check_drift(
     let current = compute_fingerprint(html);
     if let Some(previous) = store.get_fingerprint(site, url).await? {
         if let Some(event) = detect_drift(site, url, &previous, &current) {
-            warn!(url, score = event.score, "structural drift detected — selectors may need attention soon");
+            warn!(%url, score = event.score, "structural drift detected — selectors may need attention soon");
             summary.drift_warnings += 1;
         }
     }
     store.save_fingerprint(site, url, current).await?;
+    Ok(())
+}
+
+/// Compares each successfully extracted field against its previously
+/// recorded value (kept in the healing store, independent of the output
+/// sink) and flags suspicious swings per the field's `anomaly` rule — the
+/// complement to selector-breakage detection: the selector still resolves,
+/// but the *value* itself looks wrong (a huge price swing, a watched
+/// "Out of stock" string). Always records the current value for next run's
+/// comparison, whether or not a rule is configured for the field.
+async fn check_anomalies(
+    store: &Store,
+    config: &SiteConfig,
+    url: &str,
+    result: &resilio_core::PageExtractionResult,
+    summary: &mut RunSummary,
+) -> Result<()> {
+    for (field_name, field_schema) in &config.schema.fields {
+        let Some(Ok(value)) = result.fields.get(field_name) else {
+            continue;
+        };
+
+        if let Some(rule) = &field_schema.anomaly {
+            let previous = store.last_result_value(&config.name, url, field_name).await?;
+            if let Some(event) = check_anomaly(field_name, rule, previous.as_deref(), value) {
+                warn!(
+                    field = %event.field,
+                    previous = %event.previous,
+                    current = %event.current,
+                    "data anomaly detected: {}",
+                    event.reason
+                );
+                summary.anomalies += 1;
+            }
+        }
+
+        store
+            .record_result(&config.name, url, field_name, &value.as_raw_string())
+            .await?;
+    }
     Ok(())
 }
 
@@ -328,21 +492,55 @@ fn value_to_json(outcome: &Result<ExtractedValue, resilio_core::ExtractError>) -
     }
 }
 
-fn export_results(
+/// Writes this run's rows to whichever destination `output` describes.
+/// `json`/`csv` overwrite a local file each run; `sqlite` appends to a
+/// `results` table (so history accumulates instead of being overwritten);
+/// `webhook` POSTs the rows as JSON to an external endpoint — the three
+/// integration points a real pipeline actually needs, beyond a one-off file.
+async fn export_results(
     rows: &[serde_json::Value],
-    path: &str,
-    format: resilio_core::config::OutputFormat,
+    site: &str,
+    output: &resilio_core::config::OutputConfig,
 ) -> Result<()> {
-    if let Some(parent) = std::path::Path::new(path).parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    match format {
-        resilio_core::config::OutputFormat::Json => {
-            std::fs::write(path, serde_json::to_string_pretty(rows)?)?;
+    use resilio_core::config::OutputFormat;
+
+    match output.format {
+        OutputFormat::Json => {
+            if let Some(parent) = std::path::Path::new(&output.path).parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::write(&output.path, serde_json::to_string_pretty(rows)?)?;
         }
-        resilio_core::config::OutputFormat::Csv => {
+        OutputFormat::Csv => {
+            if let Some(parent) = std::path::Path::new(&output.path).parent() {
+                std::fs::create_dir_all(parent)?;
+            }
             let csv = csv_writer(rows)?;
-            std::fs::write(path, csv)?;
+            std::fs::write(&output.path, csv)?;
+        }
+        OutputFormat::Sqlite => {
+            let store = Store::open(&output.path).await?;
+            for row in rows {
+                let Some(obj) = row.as_object() else { continue };
+                let Some(url) = obj.get("url").and_then(|v| v.as_str()) else { continue };
+                for (field, value) in obj {
+                    if field == "url" {
+                        continue;
+                    }
+                    store.record_result(site, url, field, &value.to_string()).await?;
+                }
+            }
+        }
+        OutputFormat::Webhook => {
+            let url = output
+                .webhook_url
+                .as_deref()
+                .ok_or_else(|| anyhow::anyhow!("output.format is 'webhook' but output.webhook_url is not set"))?;
+            let client = reqwest::Client::new();
+            let resp = client.post(url).json(rows).send().await?;
+            if !resp.status().is_success() {
+                anyhow::bail!("webhook POST to {url} failed with status {}", resp.status());
+            }
         }
     }
     Ok(())
@@ -377,5 +575,6 @@ fn print_summary(summary: &RunSummary) {
     println!("pages crawled:        {}", summary.pages_crawled);
     println!("selectors repaired:   {} (heuristic: {}, llm: {})", summary.heuristic_repairs + summary.llm_repairs, summary.heuristic_repairs, summary.llm_repairs);
     println!("drift warnings:       {}", summary.drift_warnings);
+    println!("data anomalies:       {}", summary.anomalies);
     println!("definitive failures:  {}", summary.definitive_failures);
 }

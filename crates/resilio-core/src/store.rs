@@ -39,6 +39,10 @@ pub struct RepairAttempt {
 
 /// SQLite-backed store for healed selectors. One store per healing DB file
 /// (configured via `healing.persist_to` in the site YAML).
+/// Cheap to clone: `SqlitePool` is itself a handle around a shared
+/// connection pool, so cloning a `Store` for concurrent tasks doesn't open
+/// new connections.
+#[derive(Clone)]
 pub struct Store {
     pool: SqlitePool,
 }
@@ -69,6 +73,21 @@ impl Store {
                 source TEXT NOT NULL DEFAULT 'llm',
                 healed_at TEXT NOT NULL,
                 PRIMARY KEY (site, field, old_selector)
+            )
+            "#,
+        )
+        .execute(&pool)
+        .await?;
+
+        sqlx::query(
+            r#"
+            CREATE TABLE IF NOT EXISTS results (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                site TEXT NOT NULL,
+                url TEXT NOT NULL,
+                field TEXT NOT NULL,
+                value TEXT NOT NULL,
+                recorded_at TEXT NOT NULL
             )
             "#,
         )
@@ -166,6 +185,42 @@ impl Store {
         .fetch_optional(&self.pool)
         .await?;
         Ok(row)
+    }
+
+    /// Appends one extracted field value as a row in the `results` table.
+    /// Used both by the `output.format: sqlite` sink (so results accumulate
+    /// as real history instead of overwriting a file) and by anomaly
+    /// detection, which needs the previously recorded value for the field.
+    pub async fn record_result(&self, site: &str, url: &str, field: &str, value: &str) -> Result<()> {
+        sqlx::query("INSERT INTO results (site, url, field, value, recorded_at) VALUES (?1, ?2, ?3, ?4, ?5)")
+            .bind(site)
+            .bind(url)
+            .bind(field)
+            .bind(value)
+            .bind(Utc::now().to_rfc3339())
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// Returns the most recently recorded value for a (site, url, field)
+    /// triple, if any — i.e. what this field's value was on the previous
+    /// run, before the current one is recorded.
+    pub async fn last_result_value(&self, site: &str, url: &str, field: &str) -> Result<Option<String>> {
+        #[derive(sqlx::FromRow)]
+        struct Row {
+            value: String,
+        }
+        let row = sqlx::query_as::<_, Row>(
+            "SELECT value FROM results WHERE site = ?1 AND url = ?2 AND field = ?3
+             ORDER BY id DESC LIMIT 1",
+        )
+        .bind(site)
+        .bind(url)
+        .bind(field)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(row.map(|r| r.value))
     }
 
     /// Deletes a previously persisted healed selector, forcing the next run
@@ -373,6 +428,23 @@ mod tests {
             .await
             .unwrap()
             .is_none());
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[tokio::test]
+    async fn results_roundtrip_and_last_value() {
+        let dir = std::env::temp_dir().join(format!("resilio-test-results-{}.sqlite", uuid_like()));
+        let path = dir.to_string_lossy().to_string();
+        let store = Store::open(&path).await.unwrap();
+
+        assert!(store.last_result_value("site-a", "https://x/1", "price").await.unwrap().is_none());
+
+        store.record_result("site-a", "https://x/1", "price", "19.99").await.unwrap();
+        store.record_result("site-a", "https://x/1", "price", "24.99").await.unwrap();
+
+        let last = store.last_result_value("site-a", "https://x/1", "price").await.unwrap();
+        assert_eq!(last.as_deref(), Some("24.99"));
 
         let _ = std::fs::remove_file(&path);
     }

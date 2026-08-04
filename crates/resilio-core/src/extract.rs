@@ -110,6 +110,7 @@ pub fn try_selector(
         field_type,
         required: false,
         clean_regex: clean_regex.map(|s| s.to_string()),
+        anomaly: None,
     };
     extract_field(&document, &probe)
 }
@@ -133,6 +134,7 @@ mod tests {
             field_type: FieldType::String,
             required: true,
             clean_regex: None,
+            anomaly: None,
         });
         let result = extract_page(html, &schema);
         assert_eq!(
@@ -149,6 +151,7 @@ mod tests {
             field_type: FieldType::Float,
             required: true,
             clean_regex: Some("[^0-9.]".to_string()),
+            anomaly: None,
         });
         let result = extract_page(html, &schema);
         assert_eq!(result.fields["f"], Ok(ExtractedValue::Float(19.99)));
@@ -162,6 +165,7 @@ mod tests {
             field_type: FieldType::Float,
             required: true,
             clean_regex: None,
+            anomaly: None,
         });
         let result = extract_page(html, &schema);
         assert_eq!(
@@ -178,6 +182,7 @@ mod tests {
             field_type: FieldType::Float,
             required: true,
             clean_regex: None,
+            anomaly: None,
         });
         let result = extract_page(html, &schema);
         assert!(matches!(

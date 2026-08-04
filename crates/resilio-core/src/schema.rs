@@ -10,6 +10,23 @@ pub enum FieldType {
     Int,
 }
 
+/// Optional rule for flagging a suspicious *value* change on an otherwise
+/// successfully extracted field — the complement to selector-breakage
+/// detection. A working selector that suddenly returns "price: $0.01" or
+/// "Out of stock" is a signal worth surfacing even though nothing broke
+/// structurally.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AnomalyRule {
+    /// For `float`/`int` fields: flag a run-over-run relative change larger
+    /// than this fraction (e.g. `0.5` flags a >50% jump or drop).
+    #[serde(default)]
+    pub max_pct_change: Option<f64>,
+    /// For any field: flag when the new value exactly matches one of these
+    /// strings (e.g. `["Out of stock", "Unavailable"]`).
+    #[serde(default)]
+    pub alert_on_values: Option<Vec<String>>,
+}
+
 /// Declarative description of a single field to extract: where to find it
 /// (CSS selector) and what shape the value must have.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -22,6 +39,10 @@ pub struct FieldSchema {
     /// Regex applied to raw text before type coercion (e.g. strip "€" from a price).
     #[serde(default)]
     pub clean_regex: Option<String>,
+    /// Optional anomaly rule for this field's *value*, independent of
+    /// whether the selector itself still resolves.
+    #[serde(default)]
+    pub anomaly: Option<AnomalyRule>,
 }
 
 /// The full extraction schema for a site: one [`FieldSchema`] per named field.
