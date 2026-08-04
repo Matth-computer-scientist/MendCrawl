@@ -1,0 +1,20 @@
+[package]
+name = "resilio-heal"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+resilio-core = { path = "../resilio-core" }
+tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+reqwest.workspace = true
+tracing.workspace = true
+thiserror.workspace = true
+anyhow.workspace = true
+
+[dev-dependencies]
+resilio-core = { path = "../resilio-core", features = [] }
+chrono.workspace = true
+tokio = { version = "1", features = ["full", "test-util"] }

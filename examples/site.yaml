@@ -1,0 +1,40 @@
+name: widget-shop
+base_url: "https://example-widget-shop.test"
+
+crawl:
+  rate_limit_ms: 500
+  max_retries: 3
+  backoff_base_ms: 200
+  respect_robots_txt: true
+  user_agent: "MendCrawlBot/0.1"
+
+targets:
+  - url: "https://example-widget-shop.test/widget-pro-3000"
+
+schema:
+  fields:
+    title:
+      selector: "h1.product-title"
+      type: string
+      required: true
+
+    price:
+      selector: "span.price"
+      type: float
+      required: true
+      clean_regex: "[^0-9.]"
+
+    availability:
+      selector: "div.stock-status"
+      type: string
+      required: false
+
+output:
+  format: json
+  path: "./output/results.json"
+
+healing:
+  enabled: true
+  max_candidates: 3
+  min_confidence: 0.6
+  persist_to: "./output/healed_selectors.sqlite"
