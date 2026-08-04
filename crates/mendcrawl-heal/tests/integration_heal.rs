@@ -2,8 +2,8 @@
 //! it exercises detect -> (simulated LLM candidates) -> validate -> persist,
 //! using the same fixtures the CLI demo uses.
 
-use resilio_core::{extract_page, suggest_selectors, try_selector, FieldSchema, FieldType, SiteSchema, Store};
-use resilio_heal::{best_candidate, SelectorCandidate};
+use mendcrawl_core::{extract_page, suggest_selectors, try_selector, FieldSchema, FieldType, SiteSchema, Store};
+use mendcrawl_heal::{best_candidate, SelectorCandidate};
 use std::collections::HashMap;
 
 fn fixture(name: &str) -> String {

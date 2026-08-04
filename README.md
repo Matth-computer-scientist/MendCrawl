@@ -12,13 +12,13 @@ s'en aperçoive et corrige le sélecteur à la main.
 
 MendCrawl automatise cette réparation :
 
-1. **Extraction déterministe en Rust** (`resilio-core`) — HTTP async
+1. **Extraction déterministe en Rust** (`mendcrawl-core`) — HTTP async
    (`reqwest`/`tokio`), parsing HTML (`scraper`), validation de type
    (le prix doit être un `float`, sinon c'est une casse).
 2. **Détection de casse** — un sélecteur qui ne matche rien, ou dont
    la valeur ne correspond pas au type attendu, déclenche un événement
    de casse.
-3. **Réparation assistée par LLM** (`resilio-heal`) — uniquement à ce
+3. **Réparation assistée par LLM** (`mendcrawl-heal`) — uniquement à ce
    moment-là, l'API Claude reçoit le HTML actuel (tronqué), l'ancien
    sélecteur, et le type attendu. Elle propose 2-3 sélecteurs candidats.
 4. **Validation par exécution, pas par confiance aveugle** — chaque
@@ -40,27 +40,27 @@ par du code Rust déterministe.
   en `product-price`). Si un candidat heuristique passe la validation
   par exécution, le LLM n'est jamais appelé : gain de coût et de
   latence sur le cas le plus fréquent (un simple renommage de classe).
-  Voir [`heuristics.rs`](crates/resilio-core/src/heuristics.rs).
+  Voir [`heuristics.rs`](crates/mendcrawl-core/src/heuristics.rs).
 - **Détection proactive de dérive structurelle** — à chaque run,
   MendCrawl calcule une empreinte du squelette DOM de la page (tags,
   classes, profondeur — indépendante du contenu texte) et la compare à
   celle du run précédent. Un changement structurel important est
   signalé même si l'extraction réussit encore, comme signal d'alerte
   précoce avant qu'un sélecteur ne casse franchement. Voir
-  [`drift.rs`](crates/resilio-core/src/drift.rs).
+  [`drift.rs`](crates/mendcrawl-core/src/drift.rs).
 - **Fallback rendu JavaScript (headless Chrome)** — activable via la
   feature Cargo `js-render`. Si l'extraction statique échoue sur un
   champ requis et que la page ressemble à une coquille JS vide (peu de
   texte visible), MendCrawl relance un rendu headless avant
   d'abandonner. Off par défaut pour garder le cœur léger. Voir
-  [`render.rs`](crates/resilio-core/src/render.rs).
+  [`render.rs`](crates/mendcrawl-core/src/render.rs).
 - **Auditabilité complète** — chaque candidat testé (heuristique ou
   LLM), accepté ou rejeté, est enregistré avec son raisonnement dans
-  la table `repair_attempts`. `resilio history` affiche cet historique ;
-  `resilio rollback` annule une réparation persistée qui s'avère
+  la table `repair_attempts`. `mendcrawl history` affiche cet historique ;
+  `mendcrawl rollback` annule une réparation persistée qui s'avère
   fausse, pour forcer une nouvelle tentative au run suivant. Voir
-  [`store.rs`](crates/resilio-core/src/store.rs).
-- **Performance mesurable, pas juste affirmée** — `resilio bench`
+  [`store.rs`](crates/mendcrawl-core/src/store.rs).
+- **Performance mesurable, pas juste affirmée** — `mendcrawl bench`
   isole le cœur d'extraction (sans I/O réseau) et mesure son débit
   réel. En release : **~2900 pages/sec** (≈345µs/page) sur la fixture
   de test à 3 champs, contre ~290 pages/sec en debug — un rappel que
@@ -69,11 +69,11 @@ par du code Rust déterministe.
   figée, `discovery.item_link_selector`/`next_page_selector` laissent
   MendCrawl suivre les liens produits et la pagination d'une page de
   liste tout seul, jusqu'à `discovery.max_pages`. Voir
-  [`discovery.rs`](crates/resilio-core/src/discovery.rs).
-- **Crawl continu (`resilio watch`)** — tourne le pipeline complet en
+  [`discovery.rs`](crates/mendcrawl-core/src/discovery.rs).
+- **Crawl continu (`mendcrawl watch`)** — tourne le pipeline complet en
   boucle sur un intervalle configurable jusqu'à Ctrl-C, transformant
   l'outil en petit service de monitoring plutôt qu'un one-shot. Voir
-  [`watch.rs`](crates/resilio-cli/src/commands/watch.rs).
+  [`watch.rs`](crates/mendcrawl-cli/src/commands/watch.rs).
 - **Crawl concurrent** — `crawl.concurrency` borne un pool de workers
   (sémaphore + `JoinSet` tokio) qui traite plusieurs pages en parallèle
   au lieu d'une boucle séquentielle, tout en gardant une sortie triée
@@ -87,9 +87,9 @@ par du code Rust déterministe.
   `alert_on_values` pour les chaînes comme "Out of stock"). Le
   sélecteur peut rester valide tout en produisant une valeur
   suspecte — c'est ce que `anomaly.rs` détecte. Voir
-  [`anomaly.rs`](crates/resilio-core/src/anomaly.rs).
-- **Assistant de configuration (`resilio init`)** — au lieu d'écrire
-  les sélecteurs à la main, `resilio init --url ... --field
+  [`anomaly.rs`](crates/mendcrawl-core/src/anomaly.rs).
+- **Assistant de configuration (`mendcrawl init`)** — au lieu d'écrire
+  les sélecteurs à la main, `mendcrawl init --url ... --field
   price:float --field title:string` demande au LLM de proposer des
   sélecteurs à partir d'une vraie page, les valide par exécution, et
   écrit un `site.yaml` prêt à l'emploi.
@@ -98,9 +98,9 @@ par du code Rust déterministe.
 
 ```
 crates/
-├── resilio-core/   # extraction : HTTP, HTML, schéma, détection de casse, SQLite
-├── resilio-heal/   # réparation : prompt, appel API Claude, validation des candidats
-└── resilio-cli/    # binaire `resilio`
+├── mendcrawl-core/   # extraction : HTTP, HTML, schéma, détection de casse, SQLite
+├── mendcrawl-heal/   # réparation : prompt, appel API Claude, validation des candidats
+└── mendcrawl-cli/    # binaire `mendcrawl`
 ```
 
 ## Installation
@@ -149,43 +149,43 @@ healing:
 Lancer un crawl :
 
 ```bash
-cargo run -p resilio-cli -- run --config examples/site.yaml
+cargo run -p mendcrawl-cli -- run --config examples/site.yaml
 ```
 
 Pour activer le fallback JS (nécessite Chrome/Chromium installé) :
 
 ```bash
-cargo run -p resilio-cli --features js-render -- run --config examples/site.yaml
+cargo run -p mendcrawl-cli --features js-render -- run --config examples/site.yaml
 ```
 
 Consulter l'historique des réparations (acceptées et rejetées) :
 
 ```bash
-cargo run -p resilio-cli -- history --config examples/site.yaml
+cargo run -p mendcrawl-cli -- history --config examples/site.yaml
 ```
 
 Annuler une réparation persistée pour forcer une nouvelle tentative :
 
 ```bash
-cargo run -p resilio-cli -- rollback --config examples/site.yaml --field price
+cargo run -p mendcrawl-cli -- rollback --config examples/site.yaml --field price
 ```
 
 Mesurer le débit d'extraction (toujours en `--release` pour un chiffre honnête) :
 
 ```bash
-cargo run --release -p resilio-cli -- bench --config examples/site.yaml --html tests/fixtures/page_ok.html --iterations 200000
+cargo run --release -p mendcrawl-cli -- bench --config examples/site.yaml --html tests/fixtures/page_ok.html --iterations 200000
 ```
 
 Tourner en continu (crawl répété jusqu'à Ctrl-C) :
 
 ```bash
-cargo run -p resilio-cli -- watch --config examples/site.yaml --interval-seconds 300
+cargo run -p mendcrawl-cli -- watch --config examples/site.yaml --interval-seconds 300
 ```
 
 Bootstrapper une config à partir d'une vraie page (nécessite `ANTHROPIC_API_KEY`) :
 
 ```bash
-cargo run -p resilio-cli -- init --url https://example.com/product/1 \
+cargo run -p mendcrawl-cli -- init --url https://example.com/product/1 \
   --field title:string --field price:float --field availability:string \
   --name my-site --out my-site.yaml
 ```
@@ -209,11 +209,11 @@ Le dossier `tests/fixtures/` contient deux versions de la même page :
 - `page_broken.html` — après un "redesign" simulé, le prix est passé
   dans `span.product-price` ; l'ancien sélecteur ne matche plus rien
 
-Le test d'intégration `crates/resilio-heal/tests/integration_heal.rs`
+Le test d'intégration `crates/mendcrawl-heal/tests/integration_heal.rs`
 rejoue exactement ce scénario :
 
 ```
-$ cargo test -p resilio-heal --test integration_heal
+$ cargo test -p mendcrawl-heal --test integration_heal
 
 running 2 tests
 test detects_breakage_after_site_redesign ... ok
@@ -245,9 +245,9 @@ une page que vous savez avoir changé de structure.
 cargo test --workspace
 ```
 
-- `resilio-core` : parsing typé, détection de casse, robots.txt,
+- `mendcrawl-core` : parsing typé, détection de casse, robots.txt,
   round-trip SQLite, validation du schéma YAML.
-- `resilio-heal` : parsing de la réponse LLM (y compris avec fence
+- `mendcrawl-heal` : parsing de la réponse LLM (y compris avec fence
   markdown), validation des candidats par exécution réelle, pipeline
   de réparation de bout en bout — y compris un test qui prouve que la
   réparation heuristique résout le scénario de redesign **sans aucun

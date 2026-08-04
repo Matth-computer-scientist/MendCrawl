@@ -1,5 +1,5 @@
 use crate::candidate::SelectorCandidate;
-use resilio_core::{try_selector, FieldType};
+use mendcrawl_core::{try_selector, FieldType};
 use serde::Serialize;
 
 /// A candidate that was actually executed against the real HTML and

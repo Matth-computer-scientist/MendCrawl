@@ -3,7 +3,7 @@ mod commands;
 use clap::{Parser, Subcommand};
 
 #[derive(Parser)]
-#[command(name = "resilio", version, about = "MendCrawl: self-healing web scraping framework")]
+#[command(name = "mendcrawl", version, about = "MendCrawl: self-healing web scraping framework")]
 struct Cli {
     #[command(subcommand)]
     command: Command,

@@ -1,7 +1,7 @@
 use anyhow::{bail, Context, Result};
-use resilio_core::config::{CrawlConfig, HealingConfig, OutputConfig, OutputFormat, Target};
-use resilio_core::{try_selector, FieldSchema, FieldType, Fetcher, SiteConfig, SiteSchema};
-use resilio_heal::{build_bootstrap_prompt, parse_candidates, validate_candidates, LlmClient};
+use mendcrawl_core::config::{CrawlConfig, HealingConfig, OutputConfig, OutputFormat, Target};
+use mendcrawl_core::{try_selector, FieldSchema, FieldType, Fetcher, SiteConfig, SiteSchema};
+use mendcrawl_heal::{build_bootstrap_prompt, parse_candidates, validate_candidates, LlmClient};
 use std::collections::HashMap;
 use tracing::{info, warn};
 

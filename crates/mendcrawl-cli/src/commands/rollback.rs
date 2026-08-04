@@ -1,5 +1,5 @@
 use anyhow::Result;
-use resilio_core::{SiteConfig, Store};
+use mendcrawl_core::{SiteConfig, Store};
 
 /// Deletes a persisted healed selector for `field`, forcing the next `run`
 /// to re-attempt repair from scratch (heuristic first, then LLM) instead of

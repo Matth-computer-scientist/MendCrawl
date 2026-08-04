@@ -1,11 +1,11 @@
 [package]
-name = "resilio-heal"
+name = "mendcrawl-heal"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 
 [dependencies]
-resilio-core = { path = "../resilio-core" }
+mendcrawl-core = { path = "../mendcrawl-core" }
 tokio.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -15,6 +15,6 @@ thiserror.workspace = true
 anyhow.workspace = true
 
 [dev-dependencies]
-resilio-core = { path = "../resilio-core", features = [] }
+mendcrawl-core = { path = "../mendcrawl-core", features = [] }
 chrono.workspace = true
 tokio = { version = "1", features = ["full", "test-util"] }

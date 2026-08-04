@@ -1,10 +1,10 @@
 use anyhow::Result;
-use resilio_core::{
+use mendcrawl_core::{
     check_anomaly, compute_fingerprint, detect_drift, discover_item_links, discover_next_page,
     extract_page, looks_like_js_shell, suggest_selectors, try_selector,
 };
-use resilio_core::{ExtractedValue, Fetcher, SiteConfig, Store};
-use resilio_heal::{build_repair_prompt, parse_candidates, validate_candidates, LlmClient};
+use mendcrawl_core::{ExtractedValue, Fetcher, SiteConfig, Store};
+use mendcrawl_heal::{build_repair_prompt, parse_candidates, validate_candidates, LlmClient};
 use serde_json::json;
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -276,7 +276,7 @@ async fn resolve_target_urls(config: &SiteConfig, fetcher: &Fetcher) -> Result<V
 /// compiled in; returns `None` (a no-op) otherwise, or if rendering fails.
 #[cfg(feature = "js-render")]
 async fn render_js_fallback(url: &str) -> Option<String> {
-    resilio_core::render_with_headless_browser(url, std::time::Duration::from_millis(500))
+    mendcrawl_core::render_with_headless_browser(url, std::time::Duration::from_millis(500))
         .await
         .map_err(|err| warn!(%err, "headless render failed"))
         .ok()
@@ -320,7 +320,7 @@ async fn check_anomalies(
     store: &Store,
     config: &SiteConfig,
     url: &str,
-    result: &resilio_core::PageExtractionResult,
+    result: &mendcrawl_core::PageExtractionResult,
     summary: &mut RunSummary,
 ) -> Result<()> {
     for (field_name, field_schema) in &config.schema.fields {
@@ -358,7 +358,7 @@ async fn try_heuristic_repair(
     site: &str,
     field_name: &str,
     old_selector: &str,
-    field_type: resilio_core::FieldType,
+    field_type: mendcrawl_core::FieldType,
     clean_regex: Option<&str>,
     html: &str,
     summary: &mut RunSummary,
@@ -417,7 +417,7 @@ async fn try_llm_repair(
     config: &SiteConfig,
     field_name: &str,
     old_selector: &str,
-    field_type: resilio_core::FieldType,
+    field_type: mendcrawl_core::FieldType,
     clean_regex: Option<&str>,
     html: &str,
     summary: &mut RunSummary,
@@ -483,7 +483,7 @@ async fn try_llm_repair(
     }
 }
 
-fn value_to_json(outcome: &Result<ExtractedValue, resilio_core::ExtractError>) -> serde_json::Value {
+fn value_to_json(outcome: &Result<ExtractedValue, mendcrawl_core::ExtractError>) -> serde_json::Value {
     match outcome {
         Ok(ExtractedValue::String(s)) => json!(s),
         Ok(ExtractedValue::Float(f)) => json!(f),
@@ -500,9 +500,9 @@ fn value_to_json(outcome: &Result<ExtractedValue, resilio_core::ExtractError>) -
 async fn export_results(
     rows: &[serde_json::Value],
     site: &str,
-    output: &resilio_core::config::OutputConfig,
+    output: &mendcrawl_core::config::OutputConfig,
 ) -> Result<()> {
-    use resilio_core::config::OutputFormat;
+    use mendcrawl_core::config::OutputFormat;
 
     match output.format {
         OutputFormat::Json => {

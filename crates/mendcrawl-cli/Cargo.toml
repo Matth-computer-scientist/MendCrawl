@@ -1,21 +1,21 @@
 [package]
-name = "resilio-cli"
+name = "mendcrawl-cli"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 
 [[bin]]
-name = "resilio"
+name = "mendcrawl"
 path = "src/main.rs"
 
 [features]
 # Enables the headless-Chrome fallback for JS-rendered pages (see
-# resilio-core/src/render.rs). Requires a local Chrome/Chromium install.
-js-render = ["resilio-core/js-render"]
+# mendcrawl-core/src/render.rs). Requires a local Chrome/Chromium install.
+js-render = ["mendcrawl-core/js-render"]
 
 [dependencies]
-resilio-core = { path = "../resilio-core" }
-resilio-heal = { path = "../resilio-heal" }
+mendcrawl-core = { path = "../mendcrawl-core" }
+mendcrawl-heal = { path = "../mendcrawl-heal" }
 tokio.workspace = true
 serde.workspace = true
 serde_json.workspace = true

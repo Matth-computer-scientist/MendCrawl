@@ -1,4 +1,4 @@
-use resilio_core::FieldType;
+use mendcrawl_core::FieldType;
 
 /// Truncates HTML to a rough character budget so prompts stay within
 /// reasonable token limits, cutting on a line boundary when possible.
@@ -49,7 +49,7 @@ Respond with ONLY a JSON array, no other text, in this exact shape:
 
 /// Builds the config-bootstrap prompt: given a real page and a field the
 /// user wants to extract (but no prior selector to repair), asks the LLM to
-/// propose CSS selectors from scratch. Used by `resilio init` to scaffold a
+/// propose CSS selectors from scratch. Used by `mendcrawl init` to scaffold a
 /// site config without the user having to inspect HTML by hand.
 pub fn build_bootstrap_prompt(
     html: &str,

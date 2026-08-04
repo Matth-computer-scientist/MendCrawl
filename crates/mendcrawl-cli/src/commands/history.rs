@@ -1,5 +1,5 @@
 use anyhow::Result;
-use resilio_core::{SiteConfig, Store};
+use mendcrawl_core::{SiteConfig, Store};
 
 /// Prints every recorded repair attempt for a site — accepted and rejected
 /// candidates alike, with the reasoning behind each — so an operator can

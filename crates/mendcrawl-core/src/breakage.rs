@@ -3,7 +3,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 /// A single detected selector failure: which field, on which site/URL, why,
-/// and when. This is what gets handed to `resilio-heal` for repair.
+/// and when. This is what gets handed to `mendcrawl-heal` for repair.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BreakageEvent {
     pub site: String,

@@ -354,7 +354,7 @@ mod tests {
 
     #[tokio::test]
     async fn save_and_retrieve_roundtrip() {
-        let dir = std::env::temp_dir().join(format!("resilio-test-{}.sqlite", uuid_like()));
+        let dir = std::env::temp_dir().join(format!("mendcrawl-test-{}.sqlite", uuid_like()));
         let path = dir.to_string_lossy().to_string();
 
         let store = Store::open(&path).await.unwrap();
@@ -376,7 +376,7 @@ mod tests {
 
     #[tokio::test]
     async fn fingerprint_roundtrip() {
-        let dir = std::env::temp_dir().join(format!("resilio-test-fp-{}.sqlite", uuid_like()));
+        let dir = std::env::temp_dir().join(format!("mendcrawl-test-fp-{}.sqlite", uuid_like()));
         let path = dir.to_string_lossy().to_string();
 
         let store = Store::open(&path).await.unwrap();
@@ -399,7 +399,7 @@ mod tests {
 
     #[tokio::test]
     async fn history_and_rollback() {
-        let dir = std::env::temp_dir().join(format!("resilio-test-hist-{}.sqlite", uuid_like()));
+        let dir = std::env::temp_dir().join(format!("mendcrawl-test-hist-{}.sqlite", uuid_like()));
         let path = dir.to_string_lossy().to_string();
         let store = Store::open(&path).await.unwrap();
 
@@ -434,7 +434,7 @@ mod tests {
 
     #[tokio::test]
     async fn results_roundtrip_and_last_value() {
-        let dir = std::env::temp_dir().join(format!("resilio-test-results-{}.sqlite", uuid_like()));
+        let dir = std::env::temp_dir().join(format!("mendcrawl-test-results-{}.sqlite", uuid_like()));
         let path = dir.to_string_lossy().to_string();
         let store = Store::open(&path).await.unwrap();
 

@@ -1,5 +1,5 @@
 use anyhow::{Context, Result};
-use resilio_core::{extract_page, SiteConfig};
+use mendcrawl_core::{extract_page, SiteConfig};
 use std::time::Instant;
 
 /// Measures pure extraction throughput: parses and applies the schema to the

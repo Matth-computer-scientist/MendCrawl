@@ -1,6 +1,6 @@
 //! Deterministic extraction core: HTTP fetching, HTML parsing, schema
 //! validation, and breakage detection. Contains no LLM logic — repair lives
-//! in `resilio-heal`.
+//! in `mendcrawl-heal`.
 
 pub mod anomaly;
 pub mod breakage;

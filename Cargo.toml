@@ -1,9 +1,9 @@
 [workspace]
 resolver = "2"
 members = [
-    "crates/resilio-core",
-    "crates/resilio-heal",
-    "crates/resilio-cli",
+    "crates/mendcrawl-core",
+    "crates/mendcrawl-heal",
+    "crates/mendcrawl-cli",
 ]
 
 [workspace.package]
