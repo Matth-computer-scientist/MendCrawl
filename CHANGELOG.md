@@ -5,7 +5,18 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/); this
 project does not yet publish tagged releases, so versions here track the
 workspace version in `Cargo.toml`.
 
-## [0.3.0] - Unreleased
+## [0.4.0] - Unreleased
+
+### Added
+- `crawl.login`: one-shot form-POST login performed before crawling
+  starts, keeping the resulting session cookie for every subsequent
+  request. Credential fields can reference `env:VAR_NAME` instead of
+  sitting in the config file; an optional `success_indicator` aborts the
+  run if the login doesn't look like it worked. Pins to a single client
+  identity for the whole run, overriding `crawl.proxies` rotation if both
+  are set (`mendcrawl-core/src/fetch.rs`, `Fetcher::login`).
+
+## [0.3.0] - 2026-08-05
 
 Closes four gaps versus AI-scraping competitors (Kadoa, Firecrawl, Zyte,
 Apify): proxy/anti-bot rotation, selector-less extraction, LLM-ready

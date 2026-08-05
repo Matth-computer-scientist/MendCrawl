@@ -1,11 +1,11 @@
-use crate::config::CrawlConfig;
+use crate::config::{CrawlConfig, LoginConfig};
 use anyhow::{bail, Context, Result};
 use rand::Rng;
 use reqwest::Client;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
-use tracing::{debug, warn};
+use tracing::{debug, info, warn};
 
 /// HTTP statuses treated as "this IP/UA got blocked" rather than an ordinary
 /// transient failure: worth rotating proxy/UA before the next attempt
@@ -37,11 +37,19 @@ impl Fetcher {
             headers.insert(name, val);
         }
 
+        // A login session lives in one client's cookie jar, so `cookies` is
+        // implied whenever `login` is configured, and — crucially — every
+        // request has to go through the *same* client that performed the
+        // login, or the session cookie simply isn't there. Proxy rotation
+        // and a login session are fundamentally incompatible; login mode
+        // wins and pins to a single identity.
+        let cookies_enabled = cfg.cookies || cfg.login.is_some();
+
         let build_client = |proxy_url: Option<&str>| -> Result<Client> {
             let mut builder = Client::builder()
                 .user_agent(cfg.user_agent.clone())
                 .default_headers(headers.clone())
-                .cookie_store(cfg.cookies);
+                .cookie_store(cookies_enabled);
             if let Some(proxy_url) = proxy_url {
                 let proxy = reqwest::Proxy::all(proxy_url).with_context(|| {
                     format!("invalid proxy URL in crawl.proxies: '{proxy_url}'")
@@ -51,7 +59,14 @@ impl Fetcher {
             Ok(builder.build()?)
         };
 
-        let clients = if cfg.proxies.is_empty() {
+        let clients = if cfg.login.is_some() {
+            if cfg.proxies.len() > 1 {
+                warn!(
+                    "crawl.login is set: pinning to a single proxy identity, ignoring the rest of crawl.proxies"
+                );
+            }
+            vec![build_client(cfg.proxies.first().map(String::as_str))?]
+        } else if cfg.proxies.is_empty() {
             vec![build_client(None)?]
         } else {
             cfg.proxies
@@ -132,6 +147,51 @@ impl Fetcher {
         Ok(body)
     }
 
+    /// Performs the one-shot form login described by `crawl.login`, if any,
+    /// leaving the resulting session cookie in the pinned client so every
+    /// subsequent `fetch` carries it automatically. Bails if the request
+    /// fails outright, or if `success_indicator` is set and absent from the
+    /// response — better to stop the run than silently crawl as a logged-out
+    /// anonymous session.
+    pub async fn login(&self, login: &LoginConfig) -> Result<()> {
+        let mut resolved = std::collections::HashMap::new();
+        for (key, value) in &login.fields {
+            resolved.insert(key.clone(), resolve_login_field(value)?);
+        }
+
+        let client = &self.clients[0];
+        let resp = client
+            .post(&login.url)
+            .form(&resolved)
+            .send()
+            .await
+            .with_context(|| format!("login POST to {} failed", login.url))?;
+
+        if !resp.status().is_success() {
+            bail!(
+                "login POST to {} returned status {}",
+                login.url,
+                resp.status()
+            );
+        }
+
+        let body = resp
+            .text()
+            .await
+            .context("failed to read login response body")?;
+        if let Some(indicator) = &login.success_indicator {
+            if !body.contains(indicator.as_str()) {
+                bail!(
+                    "login to {} did not look successful — expected response to contain '{indicator}'",
+                    login.url
+                );
+            }
+        }
+
+        info!(url = %login.url, "logged in, session cookie will carry to subsequent requests");
+        Ok(())
+    }
+
     /// Rate-limit pause between requests, as configured in `crawl.rate_limit_ms`.
     pub async fn throttle(&self) {
         tokio::time::sleep(Duration::from_millis(self.cfg.rate_limit_ms)).await;
@@ -154,6 +214,17 @@ impl Fetcher {
             _ => return true,
         };
         !is_disallowed(&body, path)
+    }
+}
+
+/// Resolves one `crawl.login.fields` value: `env:VAR_NAME` is read from the
+/// environment at run time (for credentials, so they never sit in the
+/// config file); anything else is used literally.
+fn resolve_login_field(value: &str) -> Result<String> {
+    match value.strip_prefix("env:") {
+        Some(var_name) => std::env::var(var_name)
+            .with_context(|| format!("crawl.login field references env:{var_name}, but that environment variable is not set")),
+        None => Ok(value.to_string()),
     }
 }
 
@@ -192,6 +263,27 @@ mod tests {
         let robots = "User-agent: *\nDisallow: /private\n";
         assert!(is_disallowed(robots, "/private/data"));
         assert!(!is_disallowed(robots, "/public"));
+    }
+
+    #[test]
+    fn resolves_literal_login_field() {
+        assert_eq!(resolve_login_field("alice").unwrap(), "alice");
+    }
+
+    #[test]
+    fn resolves_env_login_field() {
+        std::env::set_var("MENDCRAWL_TEST_LOGIN_FIELD", "s3cret");
+        assert_eq!(
+            resolve_login_field("env:MENDCRAWL_TEST_LOGIN_FIELD").unwrap(),
+            "s3cret"
+        );
+        std::env::remove_var("MENDCRAWL_TEST_LOGIN_FIELD");
+    }
+
+    #[test]
+    fn missing_env_login_field_errors() {
+        std::env::remove_var("MENDCRAWL_TEST_MISSING_LOGIN_FIELD");
+        assert!(resolve_login_field("env:MENDCRAWL_TEST_MISSING_LOGIN_FIELD").is_err());
     }
 
     #[test]

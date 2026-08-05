@@ -49,6 +49,35 @@ pub struct CrawlConfig {
     /// string; not a defeat for real bot-detection/CAPTCHA systems.
     #[serde(default)]
     pub user_agents: Vec<String>,
+    /// Optional form-based login performed once before crawling starts.
+    /// When set, the resulting session cookie is what carries
+    /// authentication to every subsequent request — `cookies` is treated as
+    /// implicitly `true`, and proxy rotation is pinned to a single identity
+    /// for the whole run (a login session is bound to one client anyway).
+    #[serde(default)]
+    pub login: Option<LoginConfig>,
+}
+
+/// A one-shot form POST performed before crawling starts, for sites that
+/// gate content behind a login. Not a general browser-automation login flow
+/// (no JS execution, no multi-page wizards, no 2FA/CAPTCHA) — just the
+/// common case of posting credentials to a login endpoint and keeping the
+/// session cookie it sets.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LoginConfig {
+    /// URL the login form POSTs to.
+    pub url: String,
+    /// Form fields to submit, e.g. `{ username: "...", password: "..." }`.
+    /// A value of the form `env:VAR_NAME` is resolved from the environment
+    /// at run time instead of being read literally — use this for
+    /// credentials rather than committing them into the config file.
+    pub fields: HashMap<String, String>,
+    /// Optional substring expected in the login response body when it
+    /// succeeds (e.g. a "Sign out" link or a welcome message). If set and
+    /// absent from the response, the login is treated as failed and the run
+    /// aborts instead of silently crawling as an anonymous session.
+    #[serde(default)]
+    pub success_indicator: Option<String>,
 }
 
 fn default_rate_limit_ms() -> u64 {
@@ -191,6 +220,7 @@ impl Default for CrawlConfig {
             cookies: false,
             proxies: Vec::new(),
             user_agents: Vec::new(),
+            login: None,
         }
     }
 }
@@ -268,5 +298,41 @@ healing:
             discovery.item_link_selector.as_deref(),
             Some("a.product-link")
         );
+    }
+
+    #[test]
+    fn parses_login_config() {
+        let yaml = r#"
+name: test-site
+base_url: "https://example.com"
+targets:
+  - url: "https://example.com/account"
+crawl:
+  login:
+    url: "https://example.com/login"
+    fields:
+      username: "alice"
+      password: "env:TEST_SITE_PASSWORD"
+    success_indicator: "Sign out"
+schema:
+  fields:
+    title:
+      selector: "h1"
+      type: string
+      required: true
+output:
+  format: json
+  path: "./out.json"
+healing:
+  persist_to: "./healed.sqlite"
+"#;
+        let cfg: SiteConfig = serde_yaml::from_str(yaml).unwrap();
+        let login = cfg.crawl.login.expect("login should parse");
+        assert_eq!(login.url, "https://example.com/login");
+        assert_eq!(
+            login.fields.get("username").map(String::as_str),
+            Some("alice")
+        );
+        assert_eq!(login.success_indicator.as_deref(), Some("Sign out"));
     }
 }

@@ -221,6 +221,21 @@ crawl:
   user_agents: []                 # optional pool to rotate instead of a
                                    # single static user_agent
 
+  # Optional: one-shot form login before crawling starts. The resulting
+  # session cookie carries to every request (cookies: true is implied).
+  # Pins to a single identity for the whole run — incompatible with proxy
+  # rotation, which login mode wins over if both are set.
+  login:
+    url: "https://example.com/login"
+    fields:
+      username: "alice"
+      password: "env:SITE_PASSWORD"  # env:VAR_NAME reads from the
+                                      # environment, never commit real
+                                      # credentials into the config file
+    success_indicator: "Sign out"    # optional: abort the run instead of
+                                      # crawling as a logged-out session if
+                                      # this string isn't in the response
+
 # Explicit URLs to crawl. Required unless `discovery` is set, in which case
 # these become seed/listing pages instead.
 targets:
@@ -382,9 +397,24 @@ actual plan pricing. See
 `crawl.cookies: true` persists a cookie jar across requests within a run,
 for sites that set a session cookie after an initial request.
 `crawl.headers` sends extra static headers (e.g. an `Authorization` bearer
-token) with every request. This covers static-credential sites; it does
-not drive an interactive login flow. See
-[`mendcrawl-core/src/fetch.rs`](crates/mendcrawl-core/src/fetch.rs).
+token) with every request. This covers static-credential sites. For sites
+that gate content behind an actual login, see the next section.
+
+### Form login
+
+`crawl.login` POSTs a set of form fields to a login URL once, before
+crawling starts, and keeps whatever session cookie the response sets —
+`cookies` is implied `true`. Credential values can reference
+`env:VAR_NAME` to read from the environment instead of sitting in the
+config file. An optional `success_indicator` string is checked against the
+login response body; if it's set and missing, the run aborts rather than
+silently crawling as a logged-out session. This is a one-shot HTML form
+POST, not browser automation — no JS execution, no multi-page wizard, no
+2FA/CAPTCHA. Because the session lives in one client's cookie jar, login
+mode pins to a single identity for the whole run and overrides
+`crawl.proxies` rotation if both are set (a warning is logged). See
+[`mendcrawl-core/src/fetch.rs`](crates/mendcrawl-core/src/fetch.rs)
+(`Fetcher::login`).
 
 ### Proxy rotation and basic anti-bot
 
@@ -535,8 +565,9 @@ more detail:
   LLM extraction as an opt-in per field; no XPath support.
 - Proxy/UA rotation is basic identity diversity, not a CAPTCHA solver or a
   match for real anti-bot/browser-fingerprinting systems.
-- No interactive login flow — `crawl.cookies`/`crawl.headers` cover static
-  credentials only.
+- `crawl.login` covers one-shot form-POST logins only — no JS-driven login
+  wizard, no 2FA/CAPTCHA, and it's incompatible with proxy rotation (pins
+  to a single identity).
 - No load or chaos testing performed.
 
 ## License

@@ -125,6 +125,9 @@ pub async fn run(config_path: &str) -> Result<()> {
     let config = SiteConfig::load_from_file(config_path)?;
 
     let fetcher = Fetcher::new(config.crawl.clone())?;
+    if let Some(login) = &config.crawl.login {
+        fetcher.login(login).await?;
+    }
     let store = Store::open(&config.healing.persist_to).await?;
     let llm_client = if config.healing.enabled {
         LlmClient::from_env().ok()
