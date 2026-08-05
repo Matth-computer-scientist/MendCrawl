@@ -46,7 +46,10 @@ pub async fn render_with_headless_browser(url: &str, wait: Duration) -> Result<S
     // navigation event fires (React/Vue hydration, lazy content, etc.).
     tokio::time::sleep(wait).await;
 
-    let html = page.content().await.context("failed to read rendered page content")?;
+    let html = page
+        .content()
+        .await
+        .context("failed to read rendered page content")?;
 
     drop(browser);
     handler_task.abort();
@@ -59,11 +62,7 @@ pub async fn render_with_headless_browser(url: &str, wait: Duration) -> Result<S
 /// worth trying at all, without hardcoding site-specific rules.
 pub fn looks_like_js_shell(html: &str) -> bool {
     let document = scraper::Html::parse_document(html);
-    let body_text_len: usize = document
-        .root_element()
-        .text()
-        .map(|t| t.trim().len())
-        .sum();
+    let body_text_len: usize = document.root_element().text().map(|t| t.trim().len()).sum();
     body_text_len < 15
 }
 
@@ -79,7 +78,8 @@ mod tests {
 
     #[test]
     fn does_not_flag_real_content() {
-        let real = r#"<html><body><h1>Widget Pro 3000</h1><span class="price">49.99</span></body></html>"#;
+        let real =
+            r#"<html><body><h1>Widget Pro 3000</h1><span class="price">49.99</span></body></html>"#;
         assert!(!looks_like_js_shell(real));
     }
 }

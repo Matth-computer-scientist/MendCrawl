@@ -7,6 +7,7 @@ use mendcrawl_core::{ExtractedValue, Fetcher, SiteConfig, Store};
 use mendcrawl_heal::{build_repair_prompt, parse_candidates, validate_candidates, LlmClient};
 use serde_json::json;
 use std::collections::HashSet;
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 use tokio::task::JoinSet;
 use tracing::{info, warn};
@@ -25,6 +26,8 @@ struct RunSummary {
     definitive_failures: usize,
     drift_warnings: usize,
     anomalies: usize,
+    llm_calls: usize,
+    llm_cost_usd: f64,
 }
 
 impl RunSummary {
@@ -35,6 +38,43 @@ impl RunSummary {
         self.definitive_failures += other.definitive_failures;
         self.drift_warnings += other.drift_warnings;
         self.anomalies += other.anomalies;
+        self.llm_calls += other.llm_calls;
+        self.llm_cost_usd += other.llm_cost_usd;
+    }
+}
+
+/// Shared, run-wide cap on LLM usage, checked atomically before every call so
+/// concurrent tasks can't collectively blow past `healing.max_llm_calls_per_run`
+/// / `healing.budget_usd_per_run` — a single per-task counter wouldn't see
+/// calls made by sibling tasks running in parallel.
+#[derive(Default)]
+struct LlmBudget {
+    calls_used: AtomicU32,
+    cost_micros_used: AtomicU64,
+}
+
+impl LlmBudget {
+    /// Returns `true` (and reserves a slot) if this call is still within
+    /// both caps; `false` if either cap is already exhausted.
+    fn try_reserve_call(&self, max_calls: Option<u32>, budget_usd: Option<f64>) -> bool {
+        if let Some(max) = max_calls {
+            if self.calls_used.load(Ordering::SeqCst) >= max {
+                return false;
+            }
+        }
+        if let Some(budget) = budget_usd {
+            let used_usd = self.cost_micros_used.load(Ordering::SeqCst) as f64 / 1_000_000.0;
+            if used_usd >= budget {
+                return false;
+            }
+        }
+        self.calls_used.fetch_add(1, Ordering::SeqCst);
+        true
+    }
+
+    fn record_cost(&self, cost_usd: f64) {
+        self.cost_micros_used
+            .fetch_add((cost_usd * 1_000_000.0).max(0.0) as u64, Ordering::SeqCst);
     }
 }
 
@@ -43,6 +83,39 @@ impl RunSummary {
 struct TargetOutcome {
     row: Option<serde_json::Value>,
     summary: RunSummary,
+}
+
+/// Per-host semaphore registry, so `crawl.per_domain_concurrency` can bound
+/// how many requests are in flight to any single domain independently of
+/// the global `crawl.concurrency` cap — without this, one slow or
+/// large domain could occupy the entire worker pool and starve every other
+/// target in the same run.
+struct HostSemaphores {
+    limit: usize,
+    map: std::sync::Mutex<std::collections::HashMap<String, Arc<tokio::sync::Semaphore>>>,
+}
+
+impl HostSemaphores {
+    fn new(limit: usize) -> Self {
+        Self {
+            limit: limit.max(1),
+            map: std::sync::Mutex::new(std::collections::HashMap::new()),
+        }
+    }
+
+    fn for_host(&self, host: &str) -> Arc<tokio::sync::Semaphore> {
+        let mut map = self.map.lock().expect("host semaphore map poisoned");
+        map.entry(host.to_string())
+            .or_insert_with(|| Arc::new(tokio::sync::Semaphore::new(self.limit)))
+            .clone()
+    }
+}
+
+fn host_of(url: &str) -> String {
+    reqwest::Url::parse(url)
+        .ok()
+        .and_then(|u| u.host_str().map(|h| h.to_string()))
+        .unwrap_or_else(|| url.to_string())
 }
 
 pub async fn run(config_path: &str) -> Result<()> {
@@ -68,18 +141,29 @@ pub async fn run(config_path: &str) -> Result<()> {
     // are cheap to clone (each wraps a shared connection pool), so every
     // task gets its own handle rather than fighting over a borrow.
     let semaphore = Arc::new(tokio::sync::Semaphore::new(concurrency));
+    let host_semaphores = Arc::new(HostSemaphores::new(config.crawl.per_domain_concurrency));
+    let llm_budget = Arc::new(LlmBudget::default());
     let mut join_set: JoinSet<Result<TargetOutcome>> = JoinSet::new();
 
     for url in target_urls {
         let semaphore = semaphore.clone();
+        let host_semaphore = host_semaphores.for_host(&host_of(&url));
         let config = config.clone();
         let fetcher = fetcher.clone();
         let store = store.clone();
         let llm_client = llm_client.clone();
+        let llm_budget = llm_budget.clone();
 
         join_set.spawn(async move {
-            let _permit = semaphore.acquire_owned().await.expect("semaphore is never closed");
-            process_target(&config, &fetcher, &store, &llm_client, url).await
+            let _permit = semaphore
+                .acquire_owned()
+                .await
+                .expect("semaphore is never closed");
+            let _host_permit = host_semaphore
+                .acquire_owned()
+                .await
+                .expect("host semaphore is never closed");
+            process_target(&config, &fetcher, &store, &llm_client, &llm_budget, url).await
         });
     }
 
@@ -104,6 +188,16 @@ pub async fn run(config_path: &str) -> Result<()> {
 
     export_results(&all_rows, &config.name, &config.output).await?;
     print_summary(&summary);
+    crate::metrics::record(
+        summary.pages_crawled,
+        summary.heuristic_repairs,
+        summary.llm_repairs,
+        summary.definitive_failures,
+        summary.drift_warnings,
+        summary.anomalies,
+        summary.llm_calls,
+        summary.llm_cost_usd,
+    );
 
     Ok(())
 }
@@ -116,6 +210,7 @@ async fn process_target(
     fetcher: &Fetcher,
     store: &Store,
     llm_client: &Option<LlmClient>,
+    llm_budget: &LlmBudget,
     url: String,
 ) -> Result<TargetOutcome> {
     let mut summary = RunSummary::default();
@@ -186,6 +281,7 @@ async fn process_target(
                 client,
                 store,
                 config,
+                llm_budget,
                 field_name,
                 old_selector,
                 field_schema.field_type,
@@ -329,7 +425,9 @@ async fn check_anomalies(
         };
 
         if let Some(rule) = &field_schema.anomaly {
-            let previous = store.last_result_value(&config.name, url, field_name).await?;
+            let previous = store
+                .last_result_value(&config.name, url, field_name)
+                .await?;
             if let Some(event) = check_anomaly(field_name, rule, previous.as_deref(), value) {
                 warn!(
                     field = %event.field,
@@ -415,6 +513,7 @@ async fn try_llm_repair(
     client: &LlmClient,
     store: &Store,
     config: &SiteConfig,
+    llm_budget: &LlmBudget,
     field_name: &str,
     old_selector: &str,
     field_type: mendcrawl_core::FieldType,
@@ -422,15 +521,37 @@ async fn try_llm_repair(
     html: &str,
     summary: &mut RunSummary,
 ) -> Option<String> {
-    let prompt = build_repair_prompt(html, field_name, old_selector, field_type, config.healing.max_candidates);
-    let raw_response = match client.complete(&prompt).await {
-        Ok(r) => r,
+    if !llm_budget.try_reserve_call(
+        config.healing.max_llm_calls_per_run,
+        config.healing.budget_usd_per_run,
+    ) {
+        warn!(
+            field = field_name,
+            "LLM call skipped: healing.max_llm_calls_per_run or healing.budget_usd_per_run reached for this run"
+        );
+        return None;
+    }
+
+    let prompt = build_repair_prompt(
+        html,
+        field_name,
+        old_selector,
+        field_type,
+        config.healing.max_candidates,
+    );
+    let completion = match client.complete(&prompt).await {
+        Ok(c) => c,
         Err(err) => {
             warn!(field = field_name, %err, "LLM repair call failed");
             return None;
         }
     };
-    let proposed = match parse_candidates(&raw_response) {
+    let cost_usd = completion.estimated_cost_usd();
+    llm_budget.record_cost(cost_usd);
+    summary.llm_calls += 1;
+    summary.llm_cost_usd += cost_usd;
+
+    let proposed = match parse_candidates(&completion.text) {
         Ok(c) => c,
         Err(err) => {
             warn!(field = field_name, %err, "failed to parse LLM candidate response");
@@ -438,11 +559,19 @@ async fn try_llm_repair(
         }
     };
 
-    let validated = validate_candidates(html, &proposed, field_type, config.healing.min_confidence, clean_regex);
+    let validated = validate_candidates(
+        html,
+        &proposed,
+        field_type,
+        config.healing.min_confidence,
+        clean_regex,
+    );
     let winner = validated.first().cloned();
 
     for candidate in &proposed {
-        let accepted = winner.as_ref().is_some_and(|w| w.selector == candidate.selector);
+        let accepted = winner
+            .as_ref()
+            .is_some_and(|w| w.selector == candidate.selector);
         if let Err(err) = store
             .record_attempt(
                 &config.name,
@@ -483,7 +612,9 @@ async fn try_llm_repair(
     }
 }
 
-fn value_to_json(outcome: &Result<ExtractedValue, mendcrawl_core::ExtractError>) -> serde_json::Value {
+fn value_to_json(
+    outcome: &Result<ExtractedValue, mendcrawl_core::ExtractError>,
+) -> serde_json::Value {
     match outcome {
         Ok(ExtractedValue::String(s)) => json!(s),
         Ok(ExtractedValue::Float(f)) => json!(f),
@@ -522,20 +653,23 @@ async fn export_results(
             let store = Store::open(&output.path).await?;
             for row in rows {
                 let Some(obj) = row.as_object() else { continue };
-                let Some(url) = obj.get("url").and_then(|v| v.as_str()) else { continue };
+                let Some(url) = obj.get("url").and_then(|v| v.as_str()) else {
+                    continue;
+                };
                 for (field, value) in obj {
                     if field == "url" {
                         continue;
                     }
-                    store.record_result(site, url, field, &value.to_string()).await?;
+                    store
+                        .record_result(site, url, field, &value.to_string())
+                        .await?;
                 }
             }
         }
         OutputFormat::Webhook => {
-            let url = output
-                .webhook_url
-                .as_deref()
-                .ok_or_else(|| anyhow::anyhow!("output.format is 'webhook' but output.webhook_url is not set"))?;
+            let url = output.webhook_url.as_deref().ok_or_else(|| {
+                anyhow::anyhow!("output.format is 'webhook' but output.webhook_url is not set")
+            })?;
             let client = reqwest::Client::new();
             let resp = client.post(url).json(rows).send().await?;
             if !resp.status().is_success() {
@@ -573,8 +707,17 @@ fn csv_writer(rows: &[serde_json::Value]) -> Result<String> {
 fn print_summary(summary: &RunSummary) {
     println!("--- MendCrawl run summary ---");
     println!("pages crawled:        {}", summary.pages_crawled);
-    println!("selectors repaired:   {} (heuristic: {}, llm: {})", summary.heuristic_repairs + summary.llm_repairs, summary.heuristic_repairs, summary.llm_repairs);
+    println!(
+        "selectors repaired:   {} (heuristic: {}, llm: {})",
+        summary.heuristic_repairs + summary.llm_repairs,
+        summary.heuristic_repairs,
+        summary.llm_repairs
+    );
     println!("drift warnings:       {}", summary.drift_warnings);
     println!("data anomalies:       {}", summary.anomalies);
     println!("definitive failures:  {}", summary.definitive_failures);
+    println!(
+        "llm calls / cost:     {} / ${:.4} (estimated)",
+        summary.llm_calls, summary.llm_cost_usd
+    );
 }

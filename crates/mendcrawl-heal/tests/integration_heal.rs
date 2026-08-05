@@ -2,7 +2,9 @@
 //! it exercises detect -> (simulated LLM candidates) -> validate -> persist,
 //! using the same fixtures the CLI demo uses.
 
-use mendcrawl_core::{extract_page, suggest_selectors, try_selector, FieldSchema, FieldType, SiteSchema, Store};
+use mendcrawl_core::{
+    extract_page, suggest_selectors, try_selector, FieldSchema, FieldType, SiteSchema, Store,
+};
 use mendcrawl_heal::{best_candidate, SelectorCandidate};
 use std::collections::HashMap;
 
@@ -31,11 +33,17 @@ fn detects_breakage_after_site_redesign() {
     let ok_html = fixture("page_ok.html");
     let schema = price_schema();
     let ok_result = extract_page(&ok_html, &schema);
-    assert!(ok_result.fields["price"].is_ok(), "selector should work on the original page");
+    assert!(
+        ok_result.fields["price"].is_ok(),
+        "selector should work on the original page"
+    );
 
     let broken_html = fixture("page_broken.html");
     let broken_result = extract_page(&broken_html, &schema);
-    assert!(broken_result.fields["price"].is_err(), "selector should break after the redesign");
+    assert!(
+        broken_result.fields["price"].is_err(),
+        "selector should break after the redesign"
+    );
 }
 
 #[tokio::test]
@@ -106,11 +114,16 @@ fn heuristic_repair_resolves_class_rename_without_any_llm_call() {
     // No LLM involved at all: local heuristics should already find the
     // renamed class ("price" -> "product-price") by string similarity.
     let candidates = suggest_selectors(&broken_html, "span.price", 0.45);
-    assert!(!candidates.is_empty(), "heuristics should propose at least one candidate");
+    assert!(
+        !candidates.is_empty(),
+        "heuristics should propose at least one candidate"
+    );
 
     let best = candidates
         .into_iter()
-        .find(|c| try_selector(&broken_html, &c.selector, FieldType::Float, Some("[^0-9.]")).is_ok())
+        .find(|c| {
+            try_selector(&broken_html, &c.selector, FieldType::Float, Some("[^0-9.]")).is_ok()
+        })
         .expect("at least one heuristic candidate should validate against the real HTML");
 
     assert_eq!(best.selector, "span.product-price");

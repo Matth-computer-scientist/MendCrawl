@@ -15,7 +15,11 @@ pub async fn history(config_path: &str, field: Option<&str>) -> Result<()> {
     }
 
     for attempt in attempts {
-        let status = if attempt.accepted { "ACCEPTED" } else { "rejected" };
+        let status = if attempt.accepted {
+            "ACCEPTED"
+        } else {
+            "rejected"
+        };
         println!(
             "[{}] {} field={} old='{}' candidate='{}' source={} score={:.2}\n    reasoning: {}",
             attempt.attempted_at,

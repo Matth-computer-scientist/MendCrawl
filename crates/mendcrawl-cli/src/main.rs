@@ -1,9 +1,14 @@
 mod commands;
+mod metrics;
 
 use clap::{Parser, Subcommand};
 
 #[derive(Parser)]
-#[command(name = "mendcrawl", version, about = "MendCrawl: self-healing web scraping framework")]
+#[command(
+    name = "mendcrawl",
+    version,
+    about = "MendCrawl: self-healing web scraping framework"
+)]
 struct Cli {
     #[command(subcommand)]
     command: Command,
@@ -46,6 +51,9 @@ enum Command {
         config: String,
         #[arg(long, default_value_t = 300)]
         interval_seconds: u64,
+        /// If set, serves Prometheus-format metrics at http://127.0.0.1:<port>/metrics.
+        #[arg(long)]
+        metrics_port: Option<u16>,
     },
     /// Bootstrap a site config by asking the LLM to propose selectors for
     /// each named field, validated against a real fetch of --url.
@@ -62,19 +70,53 @@ enum Command {
     },
 }
 
+/// Structured-logging output. Plain text is friendlier for a human at a
+/// terminal; JSON is what a log-aggregation pipeline (Loki, ELK, CloudWatch)
+/// actually wants. Controlled by `MENDCRAWL_LOG_FORMAT=json`.
+fn init_logging() {
+    let filter = tracing_subscriber::EnvFilter::from_default_env();
+    let json = std::env::var("MENDCRAWL_LOG_FORMAT").as_deref() == Ok("json");
+    if json {
+        tracing_subscriber::fmt()
+            .json()
+            .with_env_filter(filter)
+            .init();
+    } else {
+        tracing_subscriber::fmt().with_env_filter(filter).init();
+    }
+}
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    tracing_subscriber::fmt()
-        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
-        .init();
+    init_logging();
 
     let cli = Cli::parse();
     match cli.command {
         Command::Run { config } => commands::run::run(&config).await,
-        Command::History { config, field } => commands::history::history(&config, field.as_deref()).await,
+        Command::History { config, field } => {
+            commands::history::history(&config, field.as_deref()).await
+        }
         Command::Rollback { config, field } => commands::rollback::rollback(&config, &field).await,
-        Command::Bench { config, html, iterations } => commands::bench::bench(&config, &html, iterations).await,
-        Command::Watch { config, interval_seconds } => commands::watch::watch(&config, interval_seconds).await,
-        Command::Init { url, fields, name, out } => commands::init::init(&url, &fields, &name, &out).await,
+        Command::Bench {
+            config,
+            html,
+            iterations,
+        } => commands::bench::bench(&config, &html, iterations).await,
+        Command::Watch {
+            config,
+            interval_seconds,
+            metrics_port,
+        } => {
+            if let Some(port) = metrics_port {
+                tokio::spawn(metrics::serve(port));
+            }
+            commands::watch::watch(&config, interval_seconds).await
+        }
+        Command::Init {
+            url,
+            fields,
+            name,
+            out,
+        } => commands::init::init(&url, &fields, &name, &out).await,
     }
 }

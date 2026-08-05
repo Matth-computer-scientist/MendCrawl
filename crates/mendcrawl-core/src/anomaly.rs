@@ -73,21 +73,30 @@ mod tests {
 
     #[test]
     fn no_anomaly_without_history() {
-        let rule = AnomalyRule { max_pct_change: Some(0.3), alert_on_values: None };
+        let rule = AnomalyRule {
+            max_pct_change: Some(0.3),
+            alert_on_values: None,
+        };
         let event = check_anomaly("price", &rule, None, &ExtractedValue::Float(99.99));
         assert!(event.is_none());
     }
 
     #[test]
     fn flags_large_percentage_change() {
-        let rule = AnomalyRule { max_pct_change: Some(0.3), alert_on_values: None };
+        let rule = AnomalyRule {
+            max_pct_change: Some(0.3),
+            alert_on_values: None,
+        };
         let event = check_anomaly("price", &rule, Some("100.0"), &ExtractedValue::Float(10.0));
         assert!(event.is_some());
     }
 
     #[test]
     fn does_not_flag_small_percentage_change() {
-        let rule = AnomalyRule { max_pct_change: Some(0.3), alert_on_values: None };
+        let rule = AnomalyRule {
+            max_pct_change: Some(0.3),
+            alert_on_values: None,
+        };
         let event = check_anomaly("price", &rule, Some("100.0"), &ExtractedValue::Float(105.0));
         assert!(event.is_none());
     }

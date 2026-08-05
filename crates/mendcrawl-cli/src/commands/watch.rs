@@ -6,7 +6,10 @@ use tracing::{error, info};
 /// a lightweight continuous-monitoring service, without needing an external
 /// cron/scheduler for the common case.
 pub async fn watch(config_path: &str, interval_seconds: u64) -> Result<()> {
-    info!(config = config_path, interval_seconds, "starting watch mode (Ctrl-C to stop)");
+    info!(
+        config = config_path,
+        interval_seconds, "starting watch mode (Ctrl-C to stop)"
+    );
 
     loop {
         if let Err(err) = super::run::run(config_path).await {

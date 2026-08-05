@@ -15,8 +15,8 @@ pub struct SelectorCandidate {
 /// the model wrapping the JSON array in a markdown code fence.
 pub fn parse_candidates(raw: &str) -> Result<Vec<SelectorCandidate>> {
     let json_slice = extract_json_array(raw);
-    let candidates: Vec<SelectorCandidate> =
-        serde_json::from_str(json_slice).context("failed to parse LLM response as JSON candidate array")?;
+    let candidates: Vec<SelectorCandidate> = serde_json::from_str(json_slice)
+        .context("failed to parse LLM response as JSON candidate array")?;
     Ok(candidates)
 }
 
@@ -35,7 +35,8 @@ mod tests {
 
     #[test]
     fn parses_plain_json_array() {
-        let raw = r#"[{"selector": "span.price", "confidence": 0.9, "reasoning": "class matches"}]"#;
+        let raw =
+            r#"[{"selector": "span.price", "confidence": 0.9, "reasoning": "class matches"}]"#;
         let candidates = parse_candidates(raw).unwrap();
         assert_eq!(candidates.len(), 1);
         assert_eq!(candidates[0].selector, "span.price");

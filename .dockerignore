@@ -1,0 +1,8 @@
+target/
+output/
+tests/fixtures/*.sqlite
+*.sqlite
+.env
+.git/
+.github/
+.claude/

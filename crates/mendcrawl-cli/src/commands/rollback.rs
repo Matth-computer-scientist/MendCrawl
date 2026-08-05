@@ -10,10 +10,16 @@ pub async fn rollback(config_path: &str, field: &str) -> Result<()> {
 
     let deleted = store.delete_healed_selector(&config.name, field).await?;
     if deleted > 0 {
-        println!("Rolled back {deleted} healed selector(s) for field '{field}' on site '{}'.", config.name);
+        println!(
+            "Rolled back {deleted} healed selector(s) for field '{field}' on site '{}'.",
+            config.name
+        );
         println!("The next `run` will re-attempt repair for this field.");
     } else {
-        println!("No healed selector found for field '{field}' on site '{}'.", config.name);
+        println!(
+            "No healed selector found for field '{field}' on site '{}'.",
+            config.name
+        );
     }
     Ok(())
 }

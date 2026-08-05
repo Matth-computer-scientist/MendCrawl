@@ -1,0 +1,23 @@
+# Example: run MendCrawl as a continuously-watching service.
+#
+#   docker compose up -d
+#   docker compose logs -f
+#
+# `restart: unless-stopped` gives basic process supervision: Docker restarts
+# the container if it crashes or the host reboots, without needing systemd
+# or a separate process manager.
+services:
+  mendcrawl:
+    build: .
+    image: mendcrawl:latest
+    restart: unless-stopped
+    command: ["watch", "--config", "/config/site.yaml", "--interval-seconds", "300"]
+    environment:
+      - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY}
+      - RUST_LOG=info
+    volumes:
+      - ./examples/site.yaml:/config/site.yaml:ro
+      - mendcrawl-output:/home/mendcrawl/output
+
+volumes:
+  mendcrawl-output:

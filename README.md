@@ -14,6 +14,7 @@ selectors repaired:   1 (heuristic: 1, llm: 0)
 drift warnings:       0
 data anomalies:       0
 definitive failures:  0
+llm calls / cost:     0 / $0.0000 (estimated)
 ```
 
 ## Table of contents
@@ -26,6 +27,9 @@ definitive failures:  0
 - [Configuration reference](#configuration-reference)
 - [CLI reference](#cli-reference)
 - [Feature deep dives](#feature-deep-dives)
+- [Deployment](#deployment)
+- [Observability](#observability)
+- [Scaling and production readiness](#scaling-and-production-readiness)
 - [Testing](#testing)
 - [Project status](#project-status)
 - [License](#license)
@@ -206,7 +210,10 @@ crawl:
   backoff_base_ms: 200            # exponential backoff base (base * 2^n)
   respect_robots_txt: true        # fail-open if robots.txt is unreachable
   user_agent: "MendCrawlBot/0.1"
-  concurrency: 1                  # max pages fetched in parallel
+  concurrency: 1                  # max pages fetched in parallel, all domains
+  per_domain_concurrency: 2       # max pages fetched in parallel, per domain
+  cookies: false                  # persist a session cookie jar across requests
+  headers: {}                     # e.g. { Authorization: "Bearer <token>" }
 
 # Explicit URLs to crawl. Required unless `discovery` is set, in which case
 # these become seed/listing pages instead.
@@ -256,6 +263,10 @@ healing:
   max_candidates: 3               # candidates requested from the LLM
   min_confidence: 0.6             # LLM candidates below this are ignored
   persist_to: "./output/healed_selectors.sqlite"
+  # Optional safety caps on LLM usage per `run` invocation. Heuristic repair
+  # and cached selectors are unaffected; only new LLM calls are capped.
+  max_llm_calls_per_run: null      # e.g. 20
+  budget_usd_per_run: null         # e.g. 1.0 (estimated spend, from token usage)
 ```
 
 ### Output destinations
@@ -272,7 +283,7 @@ healing:
 | Command | What it does |
 |---|---|
 | `mendcrawl run --config <file>` | Runs one crawl: fetch → extract → heal → detect anomalies → export. |
-| `mendcrawl watch --config <file> [--interval-seconds N]` | Runs `run` repeatedly until Ctrl-C (default: every 300s). |
+| `mendcrawl watch --config <file> [--interval-seconds N] [--metrics-port P]` | Runs `run` repeatedly until Ctrl-C (default: every 300s). With `--metrics-port`, also serves Prometheus metrics at `http://127.0.0.1:P/metrics`. |
 | `mendcrawl init --url <url> --field name:type [--field ...] [--name] [--out]` | Bootstraps a config by asking the LLM to propose selectors for named fields, validated against a real fetch. |
 | `mendcrawl history --config <file> [--field <name>]` | Shows every repair attempt recorded (accepted and rejected), with the reasoning behind each. |
 | `mendcrawl rollback --config <file> --field <name>` | Deletes a persisted repair, forcing it to be re-attempted from scratch on the next run. |
@@ -329,8 +340,32 @@ See
 `crawl.concurrency` bounds a worker pool (a semaphore-gated `tokio::task::JoinSet`)
 that processes multiple pages in parallel instead of one at a time, while
 keeping output sorted by URL for deterministic runs regardless of
-scheduling order. See
+scheduling order. `crawl.per_domain_concurrency` adds a second, per-host
+semaphore on top, so a single slow or large domain can't consume the whole
+worker pool at the expense of other targets in the same run. See
 [`mendcrawl-cli/src/commands/run.rs`](crates/mendcrawl-cli/src/commands/run.rs).
+
+### LLM cost governance
+
+Every LLM repair call's actual token usage (from the Anthropic API
+response) is used to estimate its cost; `healing.max_llm_calls_per_run` and
+`healing.budget_usd_per_run` cap spend per run, checked atomically so
+concurrent worker tasks can't collectively blow past either limit. Cached
+and heuristic-repaired selectors are unaffected — only new LLM calls are
+throttled. Cost rates default to placeholder values and should be
+overridden with `MENDCRAWL_LLM_INPUT_COST_PER_1M` /
+`MENDCRAWL_LLM_OUTPUT_COST_PER_1M` (USD per million tokens) to match your
+actual plan pricing. See
+[`mendcrawl-heal/src/client.rs`](crates/mendcrawl-heal/src/client.rs).
+
+### Basic session and auth support
+
+`crawl.cookies: true` persists a cookie jar across requests within a run,
+for sites that set a session cookie after an initial request.
+`crawl.headers` sends extra static headers (e.g. an `Authorization` bearer
+token) with every request. This covers static-credential sites; it does
+not drive an interactive login flow. See
+[`mendcrawl-core/src/fetch.rs`](crates/mendcrawl-core/src/fetch.rs).
 
 ### Audit trail and rollback
 
@@ -346,6 +381,65 @@ repair so it's cleanly re-attempted on the next run. See
 reports real throughput. On a 3-field fixture, release builds measured
 **~2,900 pages/sec** (~345µs/page) — always benchmark with `--release`;
 debug builds are roughly 10x slower and not representative.
+
+## Deployment
+
+**Docker** (recommended for most setups):
+
+```bash
+export ANTHROPIC_API_KEY=sk-ant-...
+docker compose up -d
+docker compose logs -f
+```
+
+`docker-compose.yml` runs `mendcrawl watch` with `restart: unless-stopped`,
+so Docker restarts the container on crash or host reboot — basic process
+supervision without a separate service manager. Mount your own config over
+`./examples/site.yaml` in the compose file.
+
+**Bare-metal Linux** (systemd): see
+[`deploy/mendcrawl.service`](deploy/mendcrawl.service) for an annotated unit
+file with crash-restart (`Restart=on-failure`), a restart-storm breaker,
+and basic sandboxing (`ProtectSystem=strict`, `NoNewPrivileges=true`).
+
+## Observability
+
+- **Structured logs**: set `MENDCRAWL_LOG_FORMAT=json` for JSON-formatted
+  log lines suitable for a log aggregator (Loki, ELK, CloudWatch); the
+  default is human-readable text. Both respect `RUST_LOG` for level
+  filtering (e.g. `RUST_LOG=mendcrawl_core=debug,info`).
+- **Metrics**: `mendcrawl watch --metrics-port 9090` serves Prometheus
+  text-format counters at `http://127.0.0.1:9090/metrics` — runs, pages
+  crawled, repairs by source, drift warnings, anomalies, LLM calls, and
+  estimated LLM spend. No metrics crate dependency; it's a small
+  hand-rolled exposition endpoint (see
+  [`mendcrawl-cli/src/metrics.rs`](crates/mendcrawl-cli/src/metrics.rs)),
+  intended to be scraped by a real Prometheus instance rather than treated
+  as a monitoring solution on its own.
+
+## Scaling and production readiness
+
+What MendCrawl gives you out of the box: CI, a container/systemd path with
+crash-restart, structured logs, Prometheus metrics, and LLM cost caps —
+enough for a single-instance deployment monitoring a meaningful number of
+sites. Where it currently stops short of "run this at real scale
+unattended":
+
+- **SQLite is single-writer-friendly, not multi-instance.** The healing
+  store (`healing.persist_to`) and the `sqlite` output sink work well for
+  one MendCrawl process per file. Running multiple instances against the
+  *same* SQLite file works (SQLite handles concurrent access) but doesn't
+  scale horizontally the way a shared Postgres instance would. If you need
+  multiple crawler instances sharing state, point `output.format: webhook`
+  at a service backed by a real database instead of relying on SQLite as
+  the shared store.
+- **No distributed scheduler.** `watch` is a single-process interval loop.
+  Running many sites means running many `watch` processes (or many configs
+  against one process via your own orchestration) rather than a
+  centrally-scheduled fleet.
+- **No load/chaos testing performed.** The test suite covers correctness
+  (unit + integration), not behavior under sustained high volume or
+  partial-failure conditions.
 
 ## Testing
 
@@ -365,15 +459,20 @@ cargo test --workspace
 ## Project status
 
 MendCrawl is functional and covers the full loop — detect, repair
-(heuristic and LLM), validate, persist, audit, and re-crawl — but is not
-yet a distributed production system. Known gaps:
+(heuristic and LLM), validate, persist, audit, and re-crawl — with CI,
+containerized/systemd deployment, structured logs, metrics, and LLM cost
+caps in place. Remaining known gaps, see
+[Scaling and production readiness](#scaling-and-production-readiness) for
+more detail:
 
-- `watch` is a single-process interval loop, not a distributed scheduler.
-- Output sinks are SQLite, JSON/CSV, and webhook - no native
+- `watch` is a single-process interval loop with crash-restart (via Docker
+  or systemd), not a distributed scheduler.
+- Output sinks are SQLite, JSON/CSV, and webhook — no native
   Postgres/relational sink yet.
 - CSS selectors only (via `scraper`); no XPath support.
-- `crawl.concurrency` bounds total in-flight requests, not per-domain
-  concurrency.
+- No interactive login flow — `crawl.cookies`/`crawl.headers` cover static
+  credentials only.
+- No load or chaos testing performed.
 
 ## License
 

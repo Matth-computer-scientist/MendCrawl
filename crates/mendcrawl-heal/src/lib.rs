@@ -8,6 +8,6 @@ pub mod prompt;
 pub mod validate;
 
 pub use candidate::{parse_candidates, SelectorCandidate};
-pub use client::LlmClient;
+pub use client::{Completion, LlmClient};
 pub use prompt::{build_bootstrap_prompt, build_repair_prompt};
 pub use validate::{best_candidate, validate_candidates, ValidatedSelector};

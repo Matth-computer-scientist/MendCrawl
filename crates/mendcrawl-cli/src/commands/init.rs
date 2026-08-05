@@ -1,6 +1,6 @@
 use anyhow::{bail, Context, Result};
 use mendcrawl_core::config::{CrawlConfig, HealingConfig, OutputConfig, OutputFormat, Target};
-use mendcrawl_core::{try_selector, FieldSchema, FieldType, Fetcher, SiteConfig, SiteSchema};
+use mendcrawl_core::{try_selector, Fetcher, FieldSchema, FieldType, SiteConfig, SiteSchema};
 use mendcrawl_heal::{build_bootstrap_prompt, parse_candidates, validate_candidates, LlmClient};
 use std::collections::HashMap;
 use tracing::{info, warn};
@@ -21,9 +21,9 @@ fn parse_field_type(raw: &str) -> Result<FieldType> {
 }
 
 fn parse_field_request(raw: &str) -> Result<FieldRequest> {
-    let (name, ty) = raw
-        .split_once(':')
-        .with_context(|| format!("--field '{raw}' must be in the form name:type, e.g. price:float"))?;
+    let (name, ty) = raw.split_once(':').with_context(|| {
+        format!("--field '{raw}' must be in the form name:type, e.g. price:float")
+    })?;
     Ok(FieldRequest {
         name: name.trim().to_string(),
         field_type: parse_field_type(ty.trim())?,
@@ -65,8 +65,8 @@ pub async fn init(
     let mut fields = HashMap::new();
     for request in &requests {
         let prompt = build_bootstrap_prompt(&html, &request.name, request.field_type, 3);
-        let raw_response = client.complete(&prompt).await?;
-        let candidates = parse_candidates(&raw_response)?;
+        let completion = client.complete(&prompt).await?;
+        let candidates = parse_candidates(&completion.text)?;
         let validated = validate_candidates(&html, &candidates, request.field_type, 0.0, None);
 
         match validated.into_iter().next() {
@@ -112,7 +112,9 @@ pub async fn init(
         name: site_name.to_string(),
         base_url,
         crawl: CrawlConfig::default(),
-        targets: vec![Target { url: url.to_string() }],
+        targets: vec![Target {
+            url: url.to_string(),
+        }],
         discovery: None,
         schema: SiteSchema { fields },
         output: OutputConfig {
@@ -125,6 +127,8 @@ pub async fn init(
             max_candidates: 3,
             min_confidence: 0.6,
             persist_to: "./output/healed_selectors.sqlite".to_string(),
+            max_llm_calls_per_run: None,
+            budget_usd_per_run: None,
         },
     };
 

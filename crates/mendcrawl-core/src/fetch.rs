@@ -15,7 +15,20 @@ pub struct Fetcher {
 
 impl Fetcher {
     pub fn new(cfg: CrawlConfig) -> Result<Self> {
-        let client = Client::builder().user_agent(cfg.user_agent.clone()).build()?;
+        let mut headers = reqwest::header::HeaderMap::new();
+        for (key, value) in &cfg.headers {
+            let name = reqwest::header::HeaderName::from_bytes(key.as_bytes())
+                .with_context(|| format!("invalid header name in crawl.headers: '{key}'"))?;
+            let val = reqwest::header::HeaderValue::from_str(value)
+                .with_context(|| format!("invalid header value for '{key}' in crawl.headers"))?;
+            headers.insert(name, val);
+        }
+
+        let client = Client::builder()
+            .user_agent(cfg.user_agent.clone())
+            .default_headers(headers)
+            .cookie_store(cfg.cookies)
+            .build()?;
         Ok(Self { client, cfg })
     }
 

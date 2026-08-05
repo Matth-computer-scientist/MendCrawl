@@ -58,8 +58,8 @@ impl Store {
             }
         }
 
-        let opts = SqliteConnectOptions::from_str(&format!("sqlite://{path}"))?
-            .create_if_missing(true);
+        let opts =
+            SqliteConnectOptions::from_str(&format!("sqlite://{path}"))?.create_if_missing(true);
         let pool = SqlitePoolOptions::new().connect_with(opts).await?;
 
         sqlx::query(
@@ -191,7 +191,13 @@ impl Store {
     /// Used both by the `output.format: sqlite` sink (so results accumulate
     /// as real history instead of overwriting a file) and by anomaly
     /// detection, which needs the previously recorded value for the field.
-    pub async fn record_result(&self, site: &str, url: &str, field: &str, value: &str) -> Result<()> {
+    pub async fn record_result(
+        &self,
+        site: &str,
+        url: &str,
+        field: &str,
+        value: &str,
+    ) -> Result<()> {
         sqlx::query("INSERT INTO results (site, url, field, value, recorded_at) VALUES (?1, ?2, ?3, ?4, ?5)")
             .bind(site)
             .bind(url)
@@ -206,7 +212,12 @@ impl Store {
     /// Returns the most recently recorded value for a (site, url, field)
     /// triple, if any — i.e. what this field's value was on the previous
     /// run, before the current one is recorded.
-    pub async fn last_result_value(&self, site: &str, url: &str, field: &str) -> Result<Option<String>> {
+    pub async fn last_result_value(
+        &self,
+        site: &str,
+        url: &str,
+        field: &str,
+    ) -> Result<Option<String>> {
         #[derive(sqlx::FromRow)]
         struct Row {
             value: String,
@@ -273,7 +284,11 @@ impl Store {
 
     /// Lists every repair attempt recorded for a site, most recent first.
     /// Pass `field` to scope to a single field.
-    pub async fn list_history(&self, site: &str, field: Option<&str>) -> Result<Vec<RepairAttempt>> {
+    pub async fn list_history(
+        &self,
+        site: &str,
+        field: Option<&str>,
+    ) -> Result<Vec<RepairAttempt>> {
         let rows = match field {
             Some(f) => {
                 sqlx::query_as::<_, RepairAttempt>(
@@ -359,7 +374,14 @@ mod tests {
 
         let store = Store::open(&path).await.unwrap();
         store
-            .save_healed_selector("site-a", "price", "span.old-price", "span.price-new", 0.85, "llm")
+            .save_healed_selector(
+                "site-a",
+                "price",
+                "span.old-price",
+                "span.price-new",
+                0.85,
+                "llm",
+            )
             .await
             .unwrap();
 
@@ -385,7 +407,10 @@ mod tests {
             element_count: 42,
             max_depth: 7,
         };
-        store.save_fingerprint("site-a", "https://x/1", fp).await.unwrap();
+        store
+            .save_fingerprint("site-a", "https://x/1", fp)
+            .await
+            .unwrap();
 
         let found = store
             .get_fingerprint("site-a", "https://x/1")
@@ -404,24 +429,56 @@ mod tests {
         let store = Store::open(&path).await.unwrap();
 
         store
-            .record_attempt("site-a", "price", "span.price", "span.wrong", "heuristic", 0.5, false, "did not validate")
+            .record_attempt(
+                "site-a",
+                "price",
+                "span.price",
+                "span.wrong",
+                "heuristic",
+                0.5,
+                false,
+                "did not validate",
+            )
             .await
             .unwrap();
         store
-            .record_attempt("site-a", "price", "span.price", "span.product-price", "heuristic", 0.87, true, "class rename detected")
+            .record_attempt(
+                "site-a",
+                "price",
+                "span.price",
+                "span.product-price",
+                "heuristic",
+                0.87,
+                true,
+                "class rename detected",
+            )
             .await
             .unwrap();
         store
-            .save_healed_selector("site-a", "price", "span.price", "span.product-price", 0.87, "heuristic")
+            .save_healed_selector(
+                "site-a",
+                "price",
+                "span.price",
+                "span.product-price",
+                0.87,
+                "heuristic",
+            )
             .await
             .unwrap();
 
         let history = store.list_history("site-a", Some("price")).await.unwrap();
         assert_eq!(history.len(), 2);
-        assert!(history.iter().any(|a| a.accepted && a.candidate_selector == "span.product-price"));
-        assert!(history.iter().any(|a| !a.accepted && a.candidate_selector == "span.wrong"));
+        assert!(history
+            .iter()
+            .any(|a| a.accepted && a.candidate_selector == "span.product-price"));
+        assert!(history
+            .iter()
+            .any(|a| !a.accepted && a.candidate_selector == "span.wrong"));
 
-        let deleted = store.delete_healed_selector("site-a", "price").await.unwrap();
+        let deleted = store
+            .delete_healed_selector("site-a", "price")
+            .await
+            .unwrap();
         assert_eq!(deleted, 1);
         assert!(store
             .get_healed_selector("site-a", "price", "span.price")
@@ -434,16 +491,30 @@ mod tests {
 
     #[tokio::test]
     async fn results_roundtrip_and_last_value() {
-        let dir = std::env::temp_dir().join(format!("mendcrawl-test-results-{}.sqlite", uuid_like()));
+        let dir =
+            std::env::temp_dir().join(format!("mendcrawl-test-results-{}.sqlite", uuid_like()));
         let path = dir.to_string_lossy().to_string();
         let store = Store::open(&path).await.unwrap();
 
-        assert!(store.last_result_value("site-a", "https://x/1", "price").await.unwrap().is_none());
+        assert!(store
+            .last_result_value("site-a", "https://x/1", "price")
+            .await
+            .unwrap()
+            .is_none());
 
-        store.record_result("site-a", "https://x/1", "price", "19.99").await.unwrap();
-        store.record_result("site-a", "https://x/1", "price", "24.99").await.unwrap();
+        store
+            .record_result("site-a", "https://x/1", "price", "19.99")
+            .await
+            .unwrap();
+        store
+            .record_result("site-a", "https://x/1", "price", "24.99")
+            .await
+            .unwrap();
 
-        let last = store.last_result_value("site-a", "https://x/1", "price").await.unwrap();
+        let last = store
+            .last_result_value("site-a", "https://x/1", "price")
+            .await
+            .unwrap();
         assert_eq!(last.as_deref(), Some("24.99"));
 
         let _ = std::fs::remove_file(&path);

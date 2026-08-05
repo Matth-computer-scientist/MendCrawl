@@ -1,5 +1,6 @@
 use crate::schema::SiteSchema;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::path::Path;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -14,10 +15,27 @@ pub struct CrawlConfig {
     pub respect_robots_txt: bool,
     #[serde(default = "default_user_agent")]
     pub user_agent: String,
-    /// Max number of pages fetched concurrently. `1` (the default) keeps the
-    /// original strictly-sequential behavior.
+    /// Max number of pages fetched concurrently, across all domains. `1`
+    /// (the default) keeps the original strictly-sequential behavior.
     #[serde(default = "default_concurrency")]
     pub concurrency: usize,
+    /// Max number of pages fetched concurrently *per domain*, independent of
+    /// the global `concurrency` cap. Prevents one slow or large site from
+    /// consuming the entire worker pool at the expense of other targets in
+    /// the same run.
+    #[serde(default = "default_per_domain_concurrency")]
+    pub per_domain_concurrency: usize,
+    /// Extra HTTP headers sent with every request — e.g. `Authorization:
+    /// Bearer <token>` for sites that require a static credential. Prefer an
+    /// env var reference in your own tooling over committing real secrets
+    /// into a config file (MendCrawl reads this verbatim, no interpolation).
+    #[serde(default)]
+    pub headers: HashMap<String, String>,
+    /// Keeps cookies set by `Set-Cookie` responses and replays them on
+    /// subsequent requests within the same run — needed for sites that use a
+    /// session cookie after an initial login/consent request.
+    #[serde(default)]
+    pub cookies: bool,
 }
 
 fn default_rate_limit_ms() -> u64 {
@@ -37,6 +55,9 @@ fn default_user_agent() -> String {
 }
 fn default_concurrency() -> usize {
     1
+}
+fn default_per_domain_concurrency() -> usize {
+    2
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -96,6 +117,15 @@ pub struct HealingConfig {
     #[serde(default = "default_min_confidence")]
     pub min_confidence: f32,
     pub persist_to: String,
+    /// Safety cap on LLM calls per `run` invocation. Once reached, remaining
+    /// broken fields fall through to a definitive failure instead of calling
+    /// the LLM again — heuristic repair and cached selectors are unaffected.
+    #[serde(default)]
+    pub max_llm_calls_per_run: Option<u32>,
+    /// Safety cap on estimated LLM spend (USD) per `run` invocation, based on
+    /// the token-usage cost estimate in `mendcrawl_heal::Completion`.
+    #[serde(default)]
+    pub budget_usd_per_run: Option<f64>,
 }
 
 fn default_max_candidates() -> u32 {
@@ -131,6 +161,9 @@ impl Default for CrawlConfig {
             respect_robots_txt: true,
             user_agent: default_user_agent(),
             concurrency: default_concurrency(),
+            per_domain_concurrency: default_per_domain_concurrency(),
+            headers: HashMap::new(),
+            cookies: false,
         }
     }
 }
@@ -204,6 +237,9 @@ healing:
         let cfg: SiteConfig = serde_yaml::from_str(yaml).unwrap();
         let discovery = cfg.discovery.expect("discovery should parse");
         assert_eq!(discovery.max_pages, 5);
-        assert_eq!(discovery.item_link_selector.as_deref(), Some("a.product-link"));
+        assert_eq!(
+            discovery.item_link_selector.as_deref(),
+            Some("a.product-link")
+        );
     }
 }

@@ -39,7 +39,12 @@ pub fn extract_field(document: &Html, field: &FieldSchema) -> FieldResult {
         .next()
         .ok_or_else(|| ExtractError::NoMatch(field.selector.clone()))?;
 
-    let mut raw: String = element.text().collect::<Vec<_>>().join("").trim().to_string();
+    let mut raw: String = element
+        .text()
+        .collect::<Vec<_>>()
+        .join("")
+        .trim()
+        .to_string();
 
     if let Some(pattern) = &field.clean_regex {
         if let Ok(re) = Regex::new(pattern) {

@@ -88,7 +88,11 @@ fn css_path_for(el: ElementRef) -> String {
 /// textually similar to the broken selector's hint (e.g. a class rename from
 /// `price` to `product-price`), without calling any LLM. Returns candidates
 /// ranked by similarity, above `min_similarity`.
-pub fn suggest_selectors(html: &str, broken_selector: &str, min_similarity: f32) -> Vec<HeuristicCandidate> {
+pub fn suggest_selectors(
+    html: &str,
+    broken_selector: &str,
+    min_similarity: f32,
+) -> Vec<HeuristicCandidate> {
     let document = Html::parse_document(html);
     let hint = selector_hint(broken_selector);
 

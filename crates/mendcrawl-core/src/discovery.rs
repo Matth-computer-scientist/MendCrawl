@@ -34,7 +34,11 @@ pub fn discover_item_links(html: &str, base_url: &str, discovery: &DiscoveryConf
 /// Finds the "next page" link on a listing page, per
 /// `discovery.next_page_selector`. Returns `None` if not configured or not
 /// found (typically the last page).
-pub fn discover_next_page(html: &str, base_url: &str, discovery: &DiscoveryConfig) -> Option<String> {
+pub fn discover_next_page(
+    html: &str,
+    base_url: &str,
+    discovery: &DiscoveryConfig,
+) -> Option<String> {
     let selector = discovery.next_page_selector.as_ref()?;
     extract_links(html, base_url, selector).into_iter().next()
 }
@@ -62,7 +66,13 @@ mod tests {
         "#;
         let cfg = discovery(Some("a.product-link"), None);
         let links = discover_item_links(html, "https://shop.test/category", &cfg);
-        assert_eq!(links, vec!["https://shop.test/products/1", "https://shop.test/products/2"]);
+        assert_eq!(
+            links,
+            vec![
+                "https://shop.test/products/1",
+                "https://shop.test/products/2"
+            ]
+        );
     }
 
     #[test]

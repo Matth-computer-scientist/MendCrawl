@@ -1,0 +1,47 @@
+# Example systemd unit for running MendCrawl as a supervised, auto-restarting
+# service on a Linux host (the non-Docker alternative to docker-compose.yml).
+#
+# Install:
+#   sudo cp deploy/mendcrawl.service /etc/systemd/system/
+#   sudo cp target/release/mendcrawl /usr/local/bin/mendcrawl
+#   sudo useradd --system --create-home --home-dir /var/lib/mendcrawl mendcrawl
+#   sudo mkdir -p /etc/mendcrawl && sudo cp examples/site.yaml /etc/mendcrawl/site.yaml
+#   sudo systemctl edit mendcrawl --full   # to set ANTHROPIC_API_KEY, see below
+#   sudo systemctl enable --now mendcrawl
+#
+# View logs:
+#   journalctl -u mendcrawl -f
+
+[Unit]
+Description=MendCrawl self-healing web scraper (watch mode)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=mendcrawl
+Group=mendcrawl
+WorkingDirectory=/var/lib/mendcrawl
+
+# Set the API key via an EnvironmentFile instead of hardcoding it here:
+#   echo 'ANTHROPIC_API_KEY=sk-ant-...' | sudo tee /etc/mendcrawl/mendcrawl.env
+#   sudo chmod 600 /etc/mendcrawl/mendcrawl.env
+EnvironmentFile=-/etc/mendcrawl/mendcrawl.env
+Environment=RUST_LOG=info
+
+ExecStart=/usr/local/bin/mendcrawl watch --config /etc/mendcrawl/site.yaml --interval-seconds 300
+
+# Restart on crash, but back off if it keeps failing immediately.
+Restart=on-failure
+RestartSec=10
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+# Basic hardening.
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/mendcrawl
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
