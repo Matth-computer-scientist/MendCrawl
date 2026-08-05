@@ -214,6 +214,12 @@ crawl:
   per_domain_concurrency: 2       # max pages fetched in parallel, per domain
   cookies: false                  # persist a session cookie jar across requests
   headers: {}                     # e.g. { Authorization: "Bearer <token>" }
+  proxies: []                     # e.g. ["http://user:pass@host:1234"] - one
+                                   # reqwest client per proxy, rotated request
+                                   # to request and immediately on a blocked
+                                   # response (403/429/503)
+  user_agents: []                 # optional pool to rotate instead of a
+                                   # single static user_agent
 
 # Explicit URLs to crawl. Required unless `discovery` is set, in which case
 # these become seed/listing pages instead.
@@ -253,9 +259,20 @@ schema:
       anomaly:
         alert_on_values: ["Out of stock", "Unavailable"]
 
+    # Selector-less field: omit `selector` entirely and MendCrawl asks the
+    # LLM to read the page directly and return the value, guided by
+    # `description`. No CSS to write or maintain, at the cost of an LLM call
+    # every run (there's no selector to cache). Requires healing.enabled and
+    # ANTHROPIC_API_KEY.
+    summary:
+      type: string
+      required: false
+      description: "a one-sentence summary of what this product is"
+
 output:
-  format: json                    # json | csv | sqlite | webhook
-  path: "./output/results.json"   # file path (json/csv/sqlite)
+  format: json                    # json | csv | sqlite | webhook | markdown | ndjson
+  path: "./output/results.json"   # file path (json/csv/sqlite/ndjson); a
+                                   # directory for markdown (one .md per URL)
   webhook_url: null                # POST destination (webhook only)
 
 healing:
@@ -277,6 +294,8 @@ healing:
 | `csv`     | Overwrites `path` with a CSV file each run. |
 | `sqlite`  | Appends every row to a `results` table in the SQLite file at `path` - a real accumulating history instead of a file that gets clobbered. |
 | `webhook` | POSTs the run's rows as a JSON array to `webhook_url`. |
+| `markdown` | Writes one cleaned `.md` file per crawled URL into the directory at `path` — full page content converted to Markdown, for feeding an LLM/RAG pipeline rather than structured fields. |
+| `ndjson` | Appends each row as one JSON object per line to `path` — the bulk-load format Snowflake (`COPY INTO ... FILE_FORMAT=(TYPE=JSON)`) and BigQuery (`bq load --source_format=NEWLINE_DELIMITED_JSON`) both ingest directly. |
 
 ## CLI reference
 
@@ -366,6 +385,49 @@ for sites that set a session cookie after an initial request.
 token) with every request. This covers static-credential sites; it does
 not drive an interactive login flow. See
 [`mendcrawl-core/src/fetch.rs`](crates/mendcrawl-core/src/fetch.rs).
+
+### Proxy rotation and basic anti-bot
+
+`crawl.proxies` builds one `reqwest::Client` per proxy URL and rotates
+between them round-robin, one request at a time. A blocked-looking response
+(HTTP 403/429/503) is treated as a signal the current identity is the
+problem: the fetch fails immediately (rather than being retried on the same
+proxy) and the existing retry/backoff loop's next attempt rotates to the
+next proxy in the pool. `crawl.user_agents` similarly rotates a pool of
+`User-Agent` strings, one chosen at random per request. This is basic
+fingerprint diversity, not a CAPTCHA solver or a match for real anti-bot
+systems — there's no browser-fingerprint spoofing or JS-challenge solving
+here. See
+[`mendcrawl-core/src/fetch.rs`](crates/mendcrawl-core/src/fetch.rs).
+
+### Selector-less extraction
+
+Omit a field's `selector` and MendCrawl skips CSS entirely for it: instead
+of extracting-then-repairing, it asks the LLM to read the page and return
+the value directly, guided by the field's `description`. This is the
+"describe what you want, not where it is" mode competitors build their
+whole product around — available here as an opt-in per field, so it can sit
+next to selector-based fields in the same schema. The tradeoff versus a
+normal (even a *repaired*) selector: there's no selector to cache, so it
+calls the LLM every run, not just when something breaks. The result is
+still coerced to the field's declared type and rejected if it doesn't fit,
+same as every other extracted value. See
+[`mendcrawl-heal/src/schema_extract.rs`](crates/mendcrawl-heal/src/schema_extract.rs).
+
+### Markdown and data-warehouse-ready output
+
+`output.format: markdown` converts each crawled page's full HTML into clean
+Markdown (headings, links, lists, emphasis; scripts/styles/nav/footer
+stripped) and writes one file per URL — the same "give an LLM/RAG pipeline
+clean page content" use case Firecrawl and similar tools are built around,
+independent of the typed per-field extraction the other formats produce.
+`output.format: ndjson` writes one JSON object per line, the bulk-load
+format Snowflake and BigQuery ingest directly without a dedicated warehouse
+connector. See
+[`mendcrawl-core/src/markdown.rs`](crates/mendcrawl-core/src/markdown.rs)
+and
+[`mendcrawl-cli/src/commands/run.rs`](crates/mendcrawl-cli/src/commands/run.rs)
+(`export_results`).
 
 ### Audit trail and rollback
 
@@ -467,9 +529,12 @@ more detail:
 
 - `watch` is a single-process interval loop with crash-restart (via Docker
   or systemd), not a distributed scheduler.
-- Output sinks are SQLite, JSON/CSV, and webhook — no native
-  Postgres/relational sink yet.
-- CSS selectors only (via `scraper`); no XPath support.
+- Output sinks are SQLite, JSON/CSV, NDJSON, Markdown, and webhook — no
+  native Postgres/relational sink yet.
+- CSS selectors are the primary path (via `scraper`), with selector-less
+  LLM extraction as an opt-in per field; no XPath support.
+- Proxy/UA rotation is basic identity diversity, not a CAPTCHA solver or a
+  match for real anti-bot/browser-fingerprinting systems.
 - No interactive login flow — `crawl.cookies`/`crawl.headers` cover static
   credentials only.
 - No load or chaos testing performed.

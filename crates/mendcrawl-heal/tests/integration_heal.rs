@@ -18,11 +18,12 @@ fn price_schema() -> SiteSchema {
     fields.insert(
         "price".to_string(),
         FieldSchema {
-            selector: "span.price".to_string(),
+            selector: Some("span.price".to_string()),
             field_type: FieldType::Float,
             required: true,
             clean_regex: Some("[^0-9.]".to_string()),
             anomaly: None,
+            description: None,
         },
     );
     SiteSchema { fields }

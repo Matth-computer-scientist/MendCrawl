@@ -75,11 +75,12 @@ pub async fn init(
                 fields.insert(
                     request.name.clone(),
                     FieldSchema {
-                        selector: best.selector,
+                        selector: Some(best.selector),
                         field_type: request.field_type,
                         required: true,
                         clean_regex: None,
                         anomaly: None,
+                        description: None,
                     },
                 );
             }
@@ -88,11 +89,12 @@ pub async fn init(
                 fields.insert(
                     request.name.clone(),
                     FieldSchema {
-                        selector: "TODO-fill-in-selector".to_string(),
+                        selector: Some("TODO-fill-in-selector".to_string()),
                         field_type: request.field_type,
                         required: true,
                         clean_regex: None,
                         anomaly: None,
+                        description: None,
                     },
                 );
             }
@@ -103,8 +105,11 @@ pub async fn init(
     // it out, so an operator immediately sees which fields still need
     // manual attention rather than discovering it on the next `run`.
     for (name, field) in &fields {
-        if try_selector(&html, &field.selector, field.field_type, None).is_err() {
-            warn!(field = name, selector = %field.selector, "this selector does not currently validate against the fetched page");
+        let Some(selector) = &field.selector else {
+            continue;
+        };
+        if try_selector(&html, selector, field.field_type, None).is_err() {
+            warn!(field = name, %selector, "this selector does not currently validate against the fetched page");
         }
     }
 

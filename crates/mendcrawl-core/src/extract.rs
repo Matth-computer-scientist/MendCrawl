@@ -10,7 +10,7 @@ pub enum ExtractError {
     NoMatch(String),
     #[error("selector '{0}' is not a valid CSS selector")]
     InvalidSelector(String),
-    #[error("value '{raw}' from selector '{selector}' could not be parsed as {expected:?}")]
+    #[error("value '{raw}' from '{selector}' could not be parsed as {expected:?}")]
     TypeMismatch {
         selector: String,
         raw: String,
@@ -18,6 +18,10 @@ pub enum ExtractError {
     },
     #[error("required field is missing")]
     Required,
+    /// Field has no `selector` configured — it's a selector-less field that
+    /// must go through LLM schema extraction instead of CSS matching.
+    #[error("field has no selector configured (selector-less extraction required)")]
+    NoSelector,
 }
 
 pub type FieldResult = Result<ExtractedValue, ExtractError>;
@@ -29,15 +33,20 @@ pub struct PageExtractionResult {
 }
 
 /// Applies a single [`FieldSchema`] to a parsed HTML document and coerces the
-/// matched text into the expected [`FieldType`].
+/// matched text into the expected [`FieldType`]. Returns
+/// [`ExtractError::NoSelector`] for a field with no `selector` configured —
+/// the caller is expected to route those to selector-less LLM extraction.
 pub fn extract_field(document: &Html, field: &FieldSchema) -> FieldResult {
-    let selector = Selector::parse(&field.selector)
-        .map_err(|_| ExtractError::InvalidSelector(field.selector.clone()))?;
+    let Some(selector_str) = &field.selector else {
+        return Err(ExtractError::NoSelector);
+    };
+    let selector = Selector::parse(selector_str)
+        .map_err(|_| ExtractError::InvalidSelector(selector_str.clone()))?;
 
     let element = document
         .select(&selector)
         .next()
-        .ok_or_else(|| ExtractError::NoMatch(field.selector.clone()))?;
+        .ok_or_else(|| ExtractError::NoMatch(selector_str.clone()))?;
 
     let mut raw: String = element
         .text()
@@ -52,13 +61,17 @@ pub fn extract_field(document: &Html, field: &FieldSchema) -> FieldResult {
         }
     }
 
-    coerce(&raw, field)
+    coerce(&raw, field.field_type, field.required, selector_str)
 }
 
-fn coerce(raw: &str, field: &FieldSchema) -> FieldResult {
-    match field.field_type {
+/// Coerces raw extracted text into the expected [`FieldType`]. Shared by
+/// selector-based extraction and selector-less LLM extraction; `context` is
+/// only used to label a `TypeMismatch` error (a selector string, or a field
+/// name when there was no selector to name).
+pub fn coerce(raw: &str, field_type: FieldType, required: bool, context: &str) -> FieldResult {
+    match field_type {
         FieldType::String => {
-            if raw.is_empty() && field.required {
+            if raw.is_empty() && required {
                 Err(ExtractError::Required)
             } else {
                 Ok(ExtractedValue::String(raw.to_string()))
@@ -69,7 +82,7 @@ fn coerce(raw: &str, field: &FieldSchema) -> FieldResult {
             .parse::<f64>()
             .map(ExtractedValue::Float)
             .map_err(|_| ExtractError::TypeMismatch {
-                selector: field.selector.clone(),
+                selector: context.to_string(),
                 raw: raw.to_string(),
                 expected: FieldType::Float,
             }),
@@ -78,7 +91,7 @@ fn coerce(raw: &str, field: &FieldSchema) -> FieldResult {
             .parse::<i64>()
             .map(ExtractedValue::Int)
             .map_err(|_| ExtractError::TypeMismatch {
-                selector: field.selector.clone(),
+                selector: context.to_string(),
                 raw: raw.to_string(),
                 expected: FieldType::Int,
             }),
@@ -111,11 +124,12 @@ pub fn try_selector(
 ) -> FieldResult {
     let document = Html::parse_document(html);
     let probe = FieldSchema {
-        selector: selector_str.to_string(),
+        selector: Some(selector_str.to_string()),
         field_type,
         required: false,
         clean_regex: clean_regex.map(|s| s.to_string()),
         anomaly: None,
+        description: None,
     };
     extract_field(&document, &probe)
 }
@@ -135,11 +149,12 @@ mod tests {
     fn extracts_string_field() {
         let html = r#"<html><body><h1 class="title">Hello World</h1></body></html>"#;
         let schema = schema_with(FieldSchema {
-            selector: "h1.title".to_string(),
+            selector: Some("h1.title".to_string()),
             field_type: FieldType::String,
             required: true,
             clean_regex: None,
             anomaly: None,
+            description: None,
         });
         let result = extract_page(html, &schema);
         assert_eq!(
@@ -152,11 +167,12 @@ mod tests {
     fn extracts_float_with_clean_regex() {
         let html = r#"<html><body><span class="price">€19.99</span></body></html>"#;
         let schema = schema_with(FieldSchema {
-            selector: "span.price".to_string(),
+            selector: Some("span.price".to_string()),
             field_type: FieldType::Float,
             required: true,
             clean_regex: Some("[^0-9.]".to_string()),
             anomaly: None,
+            description: None,
         });
         let result = extract_page(html, &schema);
         assert_eq!(result.fields["f"], Ok(ExtractedValue::Float(19.99)));
@@ -166,11 +182,12 @@ mod tests {
     fn missing_selector_is_no_match() {
         let html = r#"<html><body><span class="price">19.99</span></body></html>"#;
         let schema = schema_with(FieldSchema {
-            selector: "span.old-price".to_string(),
+            selector: Some("span.old-price".to_string()),
             field_type: FieldType::Float,
             required: true,
             clean_regex: None,
             anomaly: None,
+            description: None,
         });
         let result = extract_page(html, &schema);
         assert_eq!(
@@ -183,16 +200,32 @@ mod tests {
     fn type_mismatch_when_not_numeric() {
         let html = r#"<html><body><span class="price">Out of stock</span></body></html>"#;
         let schema = schema_with(FieldSchema {
-            selector: "span.price".to_string(),
+            selector: Some("span.price".to_string()),
             field_type: FieldType::Float,
             required: true,
             clean_regex: None,
             anomaly: None,
+            description: None,
         });
         let result = extract_page(html, &schema);
         assert!(matches!(
             result.fields["f"],
             Err(ExtractError::TypeMismatch { .. })
         ));
+    }
+
+    #[test]
+    fn field_without_selector_is_no_selector() {
+        let html = r#"<html><body><span class="price">19.99</span></body></html>"#;
+        let schema = schema_with(FieldSchema {
+            selector: None,
+            field_type: FieldType::Float,
+            required: true,
+            clean_regex: None,
+            anomaly: None,
+            description: Some("the product's price".to_string()),
+        });
+        let result = extract_page(html, &schema);
+        assert_eq!(result.fields["f"], Err(ExtractError::NoSelector));
     }
 }

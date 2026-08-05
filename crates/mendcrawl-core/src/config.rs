@@ -36,6 +36,19 @@ pub struct CrawlConfig {
     /// session cookie after an initial login/consent request.
     #[serde(default)]
     pub cookies: bool,
+    /// Pool of proxy URLs (e.g. `"http://user:pass@host:port"`) to rotate
+    /// requests through, one `reqwest::Client` per proxy. Empty (the
+    /// default) makes requests directly, no proxy. On a blocked response
+    /// (403/429/503) the next fetch attempt rotates to the next proxy in the
+    /// pool before retrying, instead of hammering the same IP.
+    #[serde(default)]
+    pub proxies: Vec<String>,
+    /// Pool of `User-Agent` strings to rotate through, one chosen at random
+    /// per request. Empty (the default) always sends `user_agent`. Basic
+    /// fingerprint diversity for sites that fingerprint on a static UA
+    /// string; not a defeat for real bot-detection/CAPTCHA systems.
+    #[serde(default)]
+    pub user_agents: Vec<String>,
 }
 
 fn default_rate_limit_ms() -> u64 {
@@ -95,12 +108,24 @@ pub enum OutputFormat {
     Sqlite,
     /// POSTs each run's rows as a JSON array to `output.webhook_url`.
     Webhook,
+    /// Writes each crawled page as a cleaned Markdown file into the
+    /// directory at `output.path` (one `.md` file per URL) — the raw page
+    /// content in a form meant for feeding an LLM/RAG pipeline, as opposed
+    /// to the typed per-field extraction the other formats produce.
+    Markdown,
+    /// Appends each run's rows as newline-delimited JSON (one JSON object
+    /// per line) to the file at `output.path` — the bulk-load format both
+    /// Snowflake (`COPY INTO ... FILE_FORMAT=(TYPE=JSON)`) and BigQuery
+    /// (`bq load --source_format=NEWLINE_DELIMITED_JSON`) ingest directly,
+    /// without a dedicated warehouse connector or client library.
+    Ndjson,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OutputConfig {
     pub format: OutputFormat,
-    /// File path for `json`/`csv`/`sqlite` formats. Ignored for `webhook`.
+    /// File path for `json`/`csv`/`sqlite`/`ndjson`. A directory for
+    /// `markdown` (one file written per crawled URL). Ignored for `webhook`.
     #[serde(default)]
     pub path: String,
     /// Destination URL for the `webhook` format.
@@ -164,6 +189,8 @@ impl Default for CrawlConfig {
             per_domain_concurrency: default_per_domain_concurrency(),
             headers: HashMap::new(),
             cookies: false,
+            proxies: Vec::new(),
+            user_agents: Vec::new(),
         }
     }
 }

@@ -1,10 +1,13 @@
 use anyhow::Result;
 use mendcrawl_core::{
     check_anomaly, compute_fingerprint, detect_drift, discover_item_links, discover_next_page,
-    extract_page, looks_like_js_shell, suggest_selectors, try_selector,
+    extract_page, html_to_markdown, looks_like_js_shell, suggest_selectors, try_selector,
 };
-use mendcrawl_core::{ExtractedValue, Fetcher, SiteConfig, Store};
-use mendcrawl_heal::{build_repair_prompt, parse_candidates, validate_candidates, LlmClient};
+use mendcrawl_core::{coerce, ExtractedValue, Fetcher, FieldSchema, SiteConfig, Store};
+use mendcrawl_heal::{
+    build_repair_prompt, build_schema_extraction_prompt, parse_candidates, parse_schema_extraction,
+    validate_candidates, LlmClient,
+};
 use serde_json::json;
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
@@ -254,7 +257,33 @@ async fn process_target(
             continue;
         }
 
-        let old_selector = &field_schema.selector;
+        let Some(old_selector) = &field_schema.selector else {
+            // Selector-less field: no CSS to repair, no cache to consult —
+            // ask the LLM to read the page and return the value directly.
+            match llm_client {
+                Some(client) => {
+                    match try_llm_schema_extraction(
+                        client,
+                        store,
+                        config,
+                        llm_budget,
+                        field_name,
+                        field_schema,
+                        &html,
+                        &mut summary,
+                    )
+                    .await
+                    {
+                        Some(value) => {
+                            result.fields.insert(field_name.clone(), Ok(value));
+                        }
+                        None => summary.definitive_failures += 1,
+                    }
+                }
+                None => summary.definitive_failures += 1,
+            }
+            continue;
+        };
 
         let already_healed = store
             .get_healed_selector(&config.name, field_name, old_selector)
@@ -298,7 +327,7 @@ async fn process_target(
             Some(new_selector) => {
                 let mut patched_schema = config.schema.clone();
                 if let Some(f) = patched_schema.fields.get_mut(field_name) {
-                    f.selector = new_selector;
+                    f.selector = Some(new_selector);
                 }
                 let retried = extract_page(&html, &patched_schema);
                 if let Some(value) = retried.fields.get(field_name) {
@@ -317,6 +346,9 @@ async fn process_target(
     row.insert("url".to_string(), json!(url));
     for (field, outcome) in &result.fields {
         row.insert(field.clone(), value_to_json(outcome));
+    }
+    if config.output.format == mendcrawl_core::config::OutputFormat::Markdown {
+        row.insert("markdown".to_string(), json!(html_to_markdown(&html)));
     }
 
     Ok(TargetOutcome {
@@ -612,6 +644,128 @@ async fn try_llm_repair(
     }
 }
 
+/// Extracts a selector-less field's value by asking the LLM to read the page
+/// directly, instead of repairing a CSS selector — there is no old selector
+/// to repair, so this is called every run rather than cached like a healed
+/// selector. Shares the same LLM budget as selector repair.
+#[allow(clippy::too_many_arguments)]
+async fn try_llm_schema_extraction(
+    client: &LlmClient,
+    store: &Store,
+    config: &SiteConfig,
+    llm_budget: &LlmBudget,
+    field_name: &str,
+    field_schema: &FieldSchema,
+    html: &str,
+    summary: &mut RunSummary,
+) -> Option<ExtractedValue> {
+    if !llm_budget.try_reserve_call(
+        config.healing.max_llm_calls_per_run,
+        config.healing.budget_usd_per_run,
+    ) {
+        warn!(
+            field = field_name,
+            "LLM call skipped: healing.max_llm_calls_per_run or healing.budget_usd_per_run reached for this run"
+        );
+        return None;
+    }
+
+    let prompt = build_schema_extraction_prompt(
+        html,
+        field_name,
+        field_schema.field_type,
+        field_schema.description.as_deref(),
+    );
+    let completion = match client.complete(&prompt).await {
+        Ok(c) => c,
+        Err(err) => {
+            warn!(field = field_name, %err, "LLM schema extraction call failed");
+            return None;
+        }
+    };
+    let cost_usd = completion.estimated_cost_usd();
+    llm_budget.record_cost(cost_usd);
+    summary.llm_calls += 1;
+    summary.llm_cost_usd += cost_usd;
+
+    let parsed = match parse_schema_extraction(&completion.text) {
+        Ok(p) => p,
+        Err(err) => {
+            warn!(field = field_name, %err, "failed to parse LLM schema extraction response");
+            return None;
+        }
+    };
+
+    if !parsed.found {
+        if let Err(err) = store
+            .record_attempt(
+                &config.name,
+                field_name,
+                "(no selector)",
+                "(schema extraction: not found)",
+                "llm-schema",
+                0.0,
+                false,
+                "LLM reported the field is not present on this page",
+            )
+            .await
+        {
+            warn!(field = field_name, %err, "failed to record repair attempt");
+        }
+        return None;
+    }
+
+    match coerce(
+        &parsed.value,
+        field_schema.field_type,
+        field_schema.required,
+        field_name,
+    ) {
+        Ok(value) => {
+            info!(
+                field = field_name,
+                "extracted value via selector-less LLM schema extraction"
+            );
+            if let Err(err) = store
+                .record_attempt(
+                    &config.name,
+                    field_name,
+                    "(no selector)",
+                    "(schema extraction)",
+                    "llm-schema",
+                    1.0,
+                    true,
+                    "LLM read the page directly and returned a value",
+                )
+                .await
+            {
+                warn!(field = field_name, %err, "failed to record repair attempt");
+            }
+            summary.llm_repairs += 1;
+            Some(value)
+        }
+        Err(err) => {
+            warn!(field = field_name, %err, "LLM schema extraction returned a value that failed type coercion");
+            if let Err(err) = store
+                .record_attempt(
+                    &config.name,
+                    field_name,
+                    "(no selector)",
+                    &parsed.value,
+                    "llm-schema",
+                    0.0,
+                    false,
+                    "value failed type coercion",
+                )
+                .await
+            {
+                warn!(field = field_name, %err, "failed to record repair attempt");
+            }
+            None
+        }
+    }
+}
+
 fn value_to_json(
     outcome: &Result<ExtractedValue, mendcrawl_core::ExtractError>,
 ) -> serde_json::Value {
@@ -676,8 +830,52 @@ async fn export_results(
                 anyhow::bail!("webhook POST to {url} failed with status {}", resp.status());
             }
         }
+        OutputFormat::Markdown => {
+            std::fs::create_dir_all(&output.path)?;
+            for row in rows {
+                let Some(obj) = row.as_object() else { continue };
+                let Some(url) = obj.get("url").and_then(|v| v.as_str()) else {
+                    continue;
+                };
+                let markdown = obj.get("markdown").and_then(|v| v.as_str()).unwrap_or("");
+                let file_path =
+                    std::path::Path::new(&output.path).join(format!("{}.md", slugify_url(url)));
+                let contents = format!("<!-- source: {url} -->\n\n{markdown}");
+                std::fs::write(file_path, contents)?;
+            }
+        }
+        OutputFormat::Ndjson => {
+            if let Some(parent) = std::path::Path::new(&output.path).parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            let mut file = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&output.path)?;
+            use std::io::Write;
+            for row in rows {
+                writeln!(file, "{}", serde_json::to_string(row)?)?;
+            }
+        }
     }
     Ok(())
+}
+
+/// Turns a URL into a filesystem-safe filename: keeps alphanumerics and a
+/// few separators, replaces everything else with `_`, and caps the length
+/// so deeply nested paths don't blow past filesystem limits.
+fn slugify_url(url: &str) -> String {
+    let slug: String = url
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '.' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    slug.chars().take(150).collect()
 }
 
 fn csv_writer(rows: &[serde_json::Value]) -> Result<String> {

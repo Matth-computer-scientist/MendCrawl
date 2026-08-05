@@ -1,15 +1,28 @@
 use crate::config::CrawlConfig;
 use anyhow::{bail, Context, Result};
+use rand::Rng;
 use reqwest::Client;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 use tracing::{debug, warn};
 
-/// Thin wrapper around a `reqwest::Client` configured from a [`CrawlConfig`].
-/// Cheap to clone: `reqwest::Client` is itself a handle around a shared
-/// connection pool.
+/// HTTP statuses treated as "this IP/UA got blocked" rather than an ordinary
+/// transient failure: worth rotating proxy/UA before the next attempt
+/// instead of just waiting and hammering the same identity again.
+fn looks_blocked(status: reqwest::StatusCode) -> bool {
+    matches!(status.as_u16(), 403 | 429 | 503)
+}
+
+/// Thin wrapper around one `reqwest::Client` per configured proxy (or a
+/// single direct client if `crawl.proxies` is empty), rotating between them
+/// on every fetch and immediately on a blocked response. Cheap to clone:
+/// each `reqwest::Client` is itself a handle around a shared connection
+/// pool, and the rotation index is shared via `Arc`.
 #[derive(Clone)]
 pub struct Fetcher {
-    client: Client,
+    clients: Arc<Vec<Client>>,
+    next_client: Arc<AtomicUsize>,
     cfg: CrawlConfig,
 }
 
@@ -24,16 +37,58 @@ impl Fetcher {
             headers.insert(name, val);
         }
 
-        let client = Client::builder()
-            .user_agent(cfg.user_agent.clone())
-            .default_headers(headers)
-            .cookie_store(cfg.cookies)
-            .build()?;
-        Ok(Self { client, cfg })
+        let build_client = |proxy_url: Option<&str>| -> Result<Client> {
+            let mut builder = Client::builder()
+                .user_agent(cfg.user_agent.clone())
+                .default_headers(headers.clone())
+                .cookie_store(cfg.cookies);
+            if let Some(proxy_url) = proxy_url {
+                let proxy = reqwest::Proxy::all(proxy_url).with_context(|| {
+                    format!("invalid proxy URL in crawl.proxies: '{proxy_url}'")
+                })?;
+                builder = builder.proxy(proxy);
+            }
+            Ok(builder.build()?)
+        };
+
+        let clients = if cfg.proxies.is_empty() {
+            vec![build_client(None)?]
+        } else {
+            cfg.proxies
+                .iter()
+                .map(|p| build_client(Some(p)))
+                .collect::<Result<Vec<_>>>()?
+        };
+
+        Ok(Self {
+            clients: Arc::new(clients),
+            next_client: Arc::new(AtomicUsize::new(0)),
+            cfg,
+        })
+    }
+
+    /// Picks the next client round-robin (wrapping); with a single/no-proxy
+    /// pool this is always the same client.
+    fn pick_client(&self) -> &Client {
+        let idx = self.next_client.fetch_add(1, Ordering::Relaxed) % self.clients.len();
+        &self.clients[idx]
+    }
+
+    /// Picks a random `User-Agent` from `crawl.user_agents` if non-empty,
+    /// falling back to the client's default (`crawl.user_agent`) otherwise.
+    fn pick_user_agent(&self) -> Option<&str> {
+        if self.cfg.user_agents.is_empty() {
+            return None;
+        }
+        let idx = rand::thread_rng().gen_range(0..self.cfg.user_agents.len());
+        Some(&self.cfg.user_agents[idx])
     }
 
     /// Fetches a URL as text, retrying failed requests with exponential
-    /// backoff up to `crawl.max_retries` times.
+    /// backoff up to `crawl.max_retries` times. A blocked response
+    /// (403/429/503) rotates to the next proxy/user-agent before the retry,
+    /// on the theory that the current IP/identity is the problem, not the
+    /// request itself.
     pub async fn fetch(&self, url: &str) -> Result<String> {
         let mut attempt = 0;
         loop {
@@ -51,13 +106,23 @@ impl Fetcher {
     }
 
     async fn try_fetch(&self, url: &str) -> Result<String> {
-        let resp = self
-            .client
-            .get(url)
+        let client = self.pick_client();
+        let mut req = client.get(url);
+        if let Some(ua) = self.pick_user_agent() {
+            req = req.header(reqwest::header::USER_AGENT, ua);
+        }
+
+        let resp = req
             .send()
             .await
             .with_context(|| format!("request to {url} failed"))?;
 
+        if looks_blocked(resp.status()) {
+            bail!(
+                "request to {url} looks blocked (status {}) — will rotate proxy/UA on retry",
+                resp.status()
+            );
+        }
         if !resp.status().is_success() {
             bail!("unexpected status {} for {url}", resp.status());
         }
@@ -84,7 +149,7 @@ impl Fetcher {
             Ok(u) => u.to_string(),
             Err(_) => return true,
         };
-        let body = match self.client.get(&robots_url).send().await {
+        let body = match self.pick_client().get(&robots_url).send().await {
             Ok(resp) if resp.status().is_success() => resp.text().await.unwrap_or_default(),
             _ => return true,
         };

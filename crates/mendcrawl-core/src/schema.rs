@@ -31,7 +31,14 @@ pub struct AnomalyRule {
 /// (CSS selector) and what shape the value must have.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FieldSchema {
-    pub selector: String,
+    /// CSS selector to extract this field. Omit it (or leave `null`) to use
+    /// selector-less extraction instead: the LLM reads the page directly and
+    /// returns the field's value according to `description`, with no CSS to
+    /// write or maintain. Requires `healing.enabled` and an LLM client, and
+    /// (unlike selector repair) calls the LLM on every run since there is no
+    /// selector to cache.
+    #[serde(default)]
+    pub selector: Option<String>,
     #[serde(rename = "type")]
     pub field_type: FieldType,
     #[serde(default)]
@@ -43,6 +50,10 @@ pub struct FieldSchema {
     /// whether the selector itself still resolves.
     #[serde(default)]
     pub anomaly: Option<AnomalyRule>,
+    /// Human-readable hint for what this field means, used to guide
+    /// selector-less LLM extraction (ignored when `selector` is set).
+    #[serde(default)]
+    pub description: Option<String>,
 }
 
 /// The full extraction schema for a site: one [`FieldSchema`] per named field.
