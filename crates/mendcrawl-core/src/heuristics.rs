@@ -96,7 +96,7 @@ pub fn suggest_selectors(html: &str, broken_selector: &str, min_similarity: f32)
     let mut candidates: Vec<HeuristicCandidate> = document
         .tree
         .nodes()
-        .filter_map(|node| ElementRef::wrap(node))
+        .filter_map(ElementRef::wrap)
         .filter_map(|el| {
             let candidate_hint: String = el
                 .value()

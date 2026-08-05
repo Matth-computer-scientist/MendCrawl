@@ -3,7 +3,6 @@
 //! in `mendcrawl-heal`.
 
 pub mod anomaly;
-pub mod breakage;
 pub mod config;
 pub mod discovery;
 pub mod drift;
@@ -15,7 +14,6 @@ pub mod schema;
 pub mod store;
 
 pub use anomaly::{check_anomaly, AnomalyEvent};
-pub use breakage::{BreakageEvent, BreakageHistory};
 pub use config::SiteConfig;
 pub use discovery::{discover_item_links, discover_next_page};
 pub use drift::{compute_fingerprint, detect_drift, drift_score, DriftEvent, PageFingerprint};

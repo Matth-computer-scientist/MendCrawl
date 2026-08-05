@@ -1563,7 +1563,6 @@ dependencies = [
  "mendcrawl-core",
  "mendcrawl-heal",
  "reqwest",
- "serde",
  "serde_json",
  "serde_yaml",
  "tokio",
@@ -1583,7 +1582,6 @@ dependencies = [
  "reqwest",
  "scraper",
  "serde",
- "serde_json",
  "serde_yaml",
  "sqlx",
  "thiserror 1.0.69",
@@ -1601,9 +1599,7 @@ dependencies = [
  "reqwest",
  "serde",
  "serde_json",
- "thiserror 1.0.69",
  "tokio",
- "tracing",
 ]
 
 [[package]]

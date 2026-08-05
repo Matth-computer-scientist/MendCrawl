@@ -96,10 +96,8 @@ fn is_disallowed(robots_txt: &str, path: &str) -> bool {
 
         match key.as_str() {
             "user-agent" => in_wildcard_group = value == "*",
-            "disallow" if in_wildcard_group && !value.is_empty() => {
-                if path.starts_with(value) {
-                    return true;
-                }
+            "disallow" if in_wildcard_group && !value.is_empty() && path.starts_with(value) => {
+                return true;
             }
             _ => {}
         }
